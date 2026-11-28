@@ -1,0 +1,177 @@
+#include <jni.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "autocorrect_engine.h"
+
+namespace {
+
+using monolith::AutocorrectEngine;
+using monolith::TouchPoint;
+
+std::string jstrToStd(JNIEnv* env, jstring s) {
+    if (!s) return {};
+    const char* chars = env->GetStringUTFChars(s, nullptr);
+    if (!chars) return {};
+    std::string out(chars);
+    env->ReleaseStringUTFChars(s, chars);
+    return out;
+}
+
+std::vector<TouchPoint> unpackTouches(JNIEnv* env, jfloatArray xs, jfloatArray ys, jbyteArray keys) {
+    std::vector<TouchPoint> out;
+    if (!xs || !ys || !keys) return out;
+    jsize n = env->GetArrayLength(xs);
+    if (n <= 0 || env->GetArrayLength(ys) != n || env->GetArrayLength(keys) != n) return out;
+    jfloat* px = env->GetFloatArrayElements(xs, nullptr);
+    jfloat* py = env->GetFloatArrayElements(ys, nullptr);
+    jbyte* pk = env->GetByteArrayElements(keys, nullptr);
+    out.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        TouchPoint pt;
+        pt.x = px[i];
+        pt.y = py[i];
+        pt.key = static_cast<char>(pk[i]);
+        out.push_back(pt);
+    }
+    env->ReleaseFloatArrayElements(xs, px, JNI_ABORT);
+    env->ReleaseFloatArrayElements(ys, py, JNI_ABORT);
+    env->ReleaseByteArrayElements(keys, pk, JNI_ABORT);
+    return out;
+}
+
+jobjectArray toJStringArray(JNIEnv* env, const std::vector<std::string>& items) {
+    jclass str_cls = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(items.size()), str_cls, nullptr);
+    for (size_t i = 0; i < items.size(); ++i) {
+        jstring js = env->NewStringUTF(items[i].c_str());
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), js);
+        env->DeleteLocalRef(js);
+    }
+    env->DeleteLocalRef(str_cls);
+    return arr;
+}
+
+}  // namespace
+
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeCreate(JNIEnv*, jobject) {
+    return reinterpret_cast<jlong>(new AutocorrectEngine());
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeDestroy(JNIEnv*, jobject, jlong ptr) {
+    delete reinterpret_cast<AutocorrectEngine*>(ptr);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadLexicon(
+    JNIEnv* env, jobject, jlong ptr, jstring path) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->loadLexicon(jstrToStd(env, path)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadPersonalDict(
+    JNIEnv* env, jobject, jlong ptr, jstring path) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return 0;
+    return static_cast<jint>(eng->loadPersonalDictionary(jstrToStd(env, path)));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadModel(
+    JNIEnv* env, jobject, jlong ptr, jstring gguf_path, jint threads) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->loadLanguageModel(jstrToStd(env, gguf_path), static_cast<int>(threads)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadCalibration(
+    JNIEnv* env, jobject, jlong ptr, jint display_id, jstring json) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->loadSpatialCalibration(static_cast<int>(display_id), jstrToStd(env, json)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeExportCalibration(
+    JNIEnv* env, jobject, jlong ptr, jint display_id) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return env->NewStringUTF("{}");
+    return env->NewStringUTF(eng->exportSpatialCalibration(static_cast<int>(display_id)).c_str());
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeSuggestWhileTyping(
+    JNIEnv* env, jobject, jlong ptr, jint display_id, jstring raw,
+    jfloatArray xs, jfloatArray ys, jbyteArray keys, jstring ctx) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return toJStringArray(env, {});
+    auto touches = unpackTouches(env, xs, ys, keys);
+    auto suggs = eng->suggestWhileTyping(
+        static_cast<int>(display_id), jstrToStd(env, raw), touches, jstrToStd(env, ctx));
+    return toJStringArray(env, suggs);
+}
+
+// Returns packed String[]: [0]=commit_text, [1]=was_autocorrected("1"/"0"), [2]=is_accent("1"/"0"),
+// [3]=confidence_str, [4..]=suggestions
+JNIEXPORT jobjectArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeDecideOnCommit(
+    JNIEnv* env, jobject, jlong ptr, jint display_id, jstring raw,
+    jfloatArray xs, jfloatArray ys, jbyteArray keys, jstring ctx) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return toJStringArray(env, {});
+    auto touches = unpackTouches(env, xs, ys, keys);
+    auto dec = eng->decideOnCommit(
+        static_cast<int>(display_id), jstrToStd(env, raw), touches, jstrToStd(env, ctx));
+    std::vector<std::string> packed;
+    packed.push_back(dec.commit_text);
+    packed.push_back(dec.was_autocorrected ? "1" : "0");
+    packed.push_back(dec.is_accent_only ? "1" : "0");
+    packed.push_back(std::to_string(dec.confidence));
+    for (const auto& s : dec.suggestions) packed.push_back(s);
+    return toJStringArray(env, packed);
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativePredictNextWords(
+    JNIEnv* env, jobject, jlong ptr, jstring ctx, jint top_k) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return toJStringArray(env, {});
+    return toJStringArray(env, eng->predictNextWords(jstrToStd(env, ctx), static_cast<int>(top_k)));
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeRecordAccepted(
+    JNIEnv* env, jobject, jlong ptr, jint display_id, jstring word,
+    jfloatArray xs, jfloatArray ys, jbyteArray keys) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return;
+    auto touches = unpackTouches(env, xs, ys, keys);
+    eng->recordAcceptedWord(static_cast<int>(display_id), jstrToStd(env, word), touches);
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeRecordReverted(
+    JNIEnv* env, jobject, jlong ptr, jstring raw, jstring rejected) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return;
+    eng->recordRevertedCorrection(jstrToStd(env, raw), jstrToStd(env, rejected));
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeAddPersonalWord(
+    JNIEnv* env, jobject, jlong ptr, jstring word) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return;
+    eng->addPersonalWord(jstrToStd(env, word));
+}
+
+}  // extern "C"

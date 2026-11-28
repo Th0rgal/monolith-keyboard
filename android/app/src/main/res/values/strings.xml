@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Monolith Keyboard</string>
+    <string name="ime_name">Monolith</string>
+    <string name="subtype_bilingual_qwerty">QWERTY (FR / EN)</string>
+</resources>

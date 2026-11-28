@@ -1,0 +1,576 @@
+package md.th0rgal.monolithkeyboard.ime
+
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.UnderlineSpan
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import md.th0rgal.monolithkeyboard.engine.NativeEngine
+import md.th0rgal.monolithkeyboard.engine.TouchSample
+import md.th0rgal.monolithkeyboard.telemetry.PrivacyGuard
+import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
+
+/**
+ * Monolith Keyboard IME Service:
+ * - Zero third-party telemetry, 100% offline bilingual FR/EN subtle autocorrect
+ * - Instant Backspace undo on autocorrections (exact iOS feel) + private personal feedback logging
+ * - Hardware-aware dual-display geometry for Motorola Razr 60 Ultra (Display #0 & Display #1)
+ */
+class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
+
+    private lateinit var engine: NativeEngine
+    private lateinit var haptics: HapticFeedback
+    private lateinit var telemetry: TypingTelemetryDb
+    private lateinit var prefs: SharedPreferences
+    private var keyboardView: QwertyKeyboardView? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private var currentDisplayId: Int = 0
+    private var loggingAllowed: Boolean = false
+    private var appCategory: String = "other"
+    private var autocorrectEnabled: Boolean = true
+    private var doubleSpacePeriodEnabled: Boolean = true
+
+    // Composing word buffer & spatial touch samples
+    private val composing = StringBuilder()
+    private val composingTouches = ArrayList<TouchSample>(24)
+
+    // Instant Backspace undo state (right after an autocorrection + space/punct)
+    private data class UndoState(
+        val rawWord: String,
+        val correctedWord: String,
+        val trailingDelim: String,
+        val contextBefore: String,
+        val isAccent: Boolean,
+        val confidence: Float
+    )
+    private var pendingUndo: UndoState? = null
+    private var lastSpaceMs: Long = 0L
+    private var committedWordsSinceSave: Int = 0
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        haptics = HapticFeedback(this)
+        telemetry = TypingTelemetryDb(this)
+        engine = NativeEngine()
+        applyPreferences()
+
+        scope.launch {
+            engine.initializeAssets(applicationContext)
+        }
+    }
+
+    override fun onDestroy() {
+        saveCalibrationAsync()
+        scope.cancel()
+        engine.destroy()
+        telemetry.close()
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        val view = QwertyKeyboardView(this, haptics, this)
+        val profile = DisplayProfile.forContext(this, currentDisplay())
+        currentDisplayId = profile.displayId
+        view.updateProfile(profile)
+        view.setOnApplyWindowInsetsListener { v, insets ->
+            val navBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()).bottom
+            } else {
+                0
+            }
+            val updated = DisplayProfile.forContext(this, currentDisplay())
+            currentDisplayId = updated.displayId
+            (v as QwertyKeyboardView).updateProfile(updated, navBottom)
+            insets
+        }
+        keyboardView = view
+        return view
+    }
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        applyPreferences()
+        clearComposingState()
+        pendingUndo = null
+
+        loggingAllowed = PrivacyGuard.isSafeToLog(attribute) && prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
+        appCategory = PrivacyGuard.categorizePackage(attribute?.packageName)
+        autocorrectEnabled = !PrivacyGuard.isPasswordField(attribute) && prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
+
+        val profile = DisplayProfile.forContext(this, currentDisplay())
+        currentDisplayId = profile.displayId
+        keyboardView?.let { kv ->
+            kv.updateProfile(profile)
+            kv.setEnterLabel(enterLabelFor(attribute))
+            kv.setStatusBadge(if (engine.modelLoaded) "FR · EN · LM" else "FR · EN")
+            updateAutoCapitalization(attribute)
+            if (autocorrectEnabled) {
+                val ctx = getContextBeforeCursor()
+                val next = engine.predictNextWords(ctx, 3)
+                kv.setSuggestions(next, highlightCenter = false)
+            } else {
+                kv.setSuggestions(emptyList(), highlightCenter = false)
+            }
+        }
+    }
+
+    override fun onFinishInput() {
+        super.onFinishInput()
+        clearComposingState()
+        pendingUndo = null
+        if (committedWordsSinceSave >= 15) {
+            committedWordsSinceSave = 0
+            saveCalibrationAsync()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val profile = DisplayProfile.forContext(this, currentDisplay())
+        currentDisplayId = profile.displayId
+        keyboardView?.updateProfile(profile)
+    }
+
+    private fun applyPreferences() {
+        haptics.enabled = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
+        haptics.strength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.45f)
+        telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
+        doubleSpacePeriodEnabled = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
+        keyboardView?.setShowKeyPreview(prefs.getBoolean(KEY_KEY_PREVIEW, true))
+    }
+
+    private fun currentDisplay() = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else null
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun enterLabelFor(info: EditorInfo?): String {
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        return when (action) {
+            EditorInfo.IME_ACTION_SEARCH -> "search"
+            EditorInfo.IME_ACTION_SEND -> "send"
+            EditorInfo.IME_ACTION_GO -> "go"
+            EditorInfo.IME_ACTION_NEXT -> "next"
+            EditorInfo.IME_ACTION_DONE -> "done"
+            else -> "return"
+        }
+    }
+
+    private fun getContextBeforeCursor(): String {
+        val ic = currentInputConnection ?: return ""
+        return ic.getTextBeforeCursor(160, 0)?.toString().orEmpty()
+    }
+
+    private fun updateAutoCapitalization(info: EditorInfo? = currentInputEditorInfo) {
+        val kv = keyboardView ?: return
+        if (kv.getShiftState() == QwertyKeyboardView.ShiftState.CAPS_LOCK) return
+        if (!prefs.getBoolean(KEY_AUTO_CAP, true) || PrivacyGuard.isPasswordField(info)) {
+            kv.setShiftState(QwertyKeyboardView.ShiftState.OFF)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val caps = ic.getCursorCapsMode(info?.inputType ?: 0)
+        kv.setShiftState(if (caps != 0) QwertyKeyboardView.ShiftState.ONCE else QwertyKeyboardView.ShiftState.OFF)
+    }
+
+    private fun clearComposingState() {
+        composing.setLength(0)
+        composingTouches.clear()
+    }
+
+    private fun flushPendingUndoAsAccepted() {
+        val u = pendingUndo ?: return
+        pendingUndo = null
+        if (loggingAllowed) {
+            telemetry.logCorrection(
+                displayId = currentDisplayId,
+                appCategory = appCategory,
+                contextPrev = u.contextBefore,
+                rawTyped = u.rawWord,
+                proposed = u.correctedWord,
+                finalWord = u.correctedWord,
+                outcome = "accepted",
+                isAccent = u.isAccent,
+                confidence = u.confidence
+            )
+        }
+    }
+
+    override fun onLetterTap(char: Char, normX: Float, normY: Float, dtMs: Int) {
+        val ic = currentInputConnection ?: return
+        flushPendingUndoAsAccepted()
+        lastSpaceMs = 0L
+
+        composing.append(char)
+        composingTouches.add(TouchSample(normX, normY, char.lowercaseChar(), dtMs))
+        ic.setComposingText(composing.toString(), 1)
+        updateLiveSuggestions()
+    }
+
+    override fun onDirectText(text: String) {
+        val ic = currentInputConnection ?: return
+        flushPendingUndoAsAccepted()
+        lastSpaceMs = 0L
+
+        val isWordChar = text.length == 1 && (text[0].isLetter() || text[0] == '\'')
+        if (isWordChar) {
+            composing.append(text)
+            ic.setComposingText(composing.toString(), 1)
+            updateLiveSuggestions()
+            return
+        }
+
+        // Punctuation boundary: commit current word with subtle autocorrect, then append punctuation
+        if (composing.isNotEmpty()) {
+            commitComposingWord(ic, trailingDelim = text)
+        } else {
+            ic.commitText(text, 1)
+        }
+        updateAutoCapitalization()
+    }
+
+    override fun onSpace() {
+        val ic = currentInputConnection ?: return
+        val now = System.currentTimeMillis()
+
+        if (composing.isNotEmpty()) {
+            commitComposingWord(ic, trailingDelim = " ")
+            lastSpaceMs = now
+            updateAutoCapitalization()
+            return
+        }
+
+        // Optional iOS double-space period
+        if (doubleSpacePeriodEnabled && lastSpaceMs > 0L && (now - lastSpaceMs) < 360L) {
+            val before = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
+            if (before.length >= 2 && before.endsWith(" ") && before[before.length - 2].isLetterOrDigit()) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                lastSpaceMs = 0L
+                updateAutoCapitalization()
+                return
+            }
+        }
+
+        flushPendingUndoAsAccepted()
+        ic.commitText(" ", 1)
+        lastSpaceMs = now
+        updateAutoCapitalization()
+        if (autocorrectEnabled) {
+            val preds = engine.predictNextWords(getContextBeforeCursor(), 3)
+            keyboardView?.setSuggestions(preds, highlightCenter = false)
+        }
+    }
+
+    private fun commitComposingWord(ic: InputConnection, trailingDelim: String) {
+        val raw = composing.toString()
+        val touches = ArrayList(composingTouches)
+        clearComposingState()
+
+        val fullBefore = getContextBeforeCursor()
+        val contextBefore = if (fullBefore.endsWith(raw)) {
+            fullBefore.dropLast(raw.length)
+        } else {
+            fullBefore
+        }
+
+        if (!autocorrectEnabled) {
+            ic.commitText(raw + trailingDelim, 1)
+            return
+        }
+
+        val dec = engine.decideOnCommit(currentDisplayId, raw, touches, contextBefore)
+
+        if (dec.wasAutocorrected && dec.commitText != raw) {
+            // Subtle iOS-style brief underline on auto-corrected word + instant Backspace undo
+            val span = SpannableString(dec.commitText)
+            span.setSpan(UnderlineSpan(), 0, dec.commitText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            ic.commitText(span, 1)
+            ic.commitText(trailingDelim, 1)
+
+            pendingUndo = UndoState(
+                rawWord = raw,
+                correctedWord = dec.commitText,
+                trailingDelim = trailingDelim,
+                contextBefore = contextBefore,
+                isAccent = dec.isAccentOnly,
+                confidence = dec.confidence
+            )
+            // Show raw word in left slot so tapping it also reverts cleanly
+            val bar = ArrayList<String>(3)
+            bar.add("\"$raw\"")
+            dec.suggestions.filter { it != raw }.take(2).forEach { bar.add(it) }
+            keyboardView?.setSuggestions(bar, highlightCenter = false)
+        } else {
+            ic.commitText(raw + trailingDelim, 1)
+            pendingUndo = null
+
+            // Online personal spatial calibration + private log
+            if (touches.size == raw.length) {
+                engine.recordAccepted(currentDisplayId, raw, touches)
+                committedWordsSinceSave++
+                if (loggingAllowed) {
+                    logTouches(raw, touches)
+                }
+            }
+            if (loggingAllowed && raw.length >= 3) {
+                telemetry.logCorrection(
+                    displayId = currentDisplayId,
+                    appCategory = appCategory,
+                    contextPrev = contextBefore,
+                    rawTyped = raw,
+                    proposed = dec.suggestions.firstOrNull() ?: raw,
+                    finalWord = raw,
+                    outcome = "kept_raw",
+                    isAccent = false,
+                    confidence = dec.confidence
+                )
+            }
+            val next = engine.predictNextWords(contextBefore + raw + trailingDelim, 3)
+            keyboardView?.setSuggestions(next, highlightCenter = false)
+        }
+    }
+
+    override fun onBackspace() {
+        val ic = currentInputConnection ?: return
+        lastSpaceMs = 0L
+
+        // 1. Instant iOS-style undo if Backspace is pressed right after an autocorrection!
+        val undo = pendingUndo
+        if (undo != null && composing.isEmpty()) {
+            val expectedSuffix = undo.correctedWord + undo.trailingDelim
+            val tail = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
+            if (tail == expectedSuffix) {
+                ic.deleteSurroundingText(expectedSuffix.length, 0)
+                ic.commitText(undo.rawWord + undo.trailingDelim, 1)
+                pendingUndo = null
+                engine.recordReverted(undo.rawWord, undo.correctedWord)
+                if (loggingAllowed) {
+                    telemetry.logCorrection(
+                        displayId = currentDisplayId,
+                        appCategory = appCategory,
+                        contextPrev = undo.contextBefore,
+                        rawTyped = undo.rawWord,
+                        proposed = undo.correctedWord,
+                        finalWord = undo.rawWord,
+                        outcome = "reverted_backspace",
+                        isAccent = undo.isAccent,
+                        confidence = undo.confidence
+                    )
+                    telemetry.recordPersonalVocab(undo.rawWord, "reverted_protect")
+                }
+                keyboardView?.setSuggestions(listOf(undo.rawWord, undo.correctedWord), highlightCenter = false)
+                return
+            }
+            pendingUndo = null
+        }
+
+        // 2. Delete inside current composing word
+        if (composing.isNotEmpty()) {
+            composing.deleteCharAt(composing.length - 1)
+            if (composingTouches.isNotEmpty()) {
+                composingTouches.removeAt(composingTouches.lastIndex)
+            }
+            if (composing.isEmpty()) {
+                ic.commitText("", 1)
+                keyboardView?.setSuggestions(emptyList(), highlightCenter = false)
+            } else {
+                ic.setComposingText(composing.toString(), 1)
+                updateLiveSuggestions()
+            }
+            updateAutoCapitalization()
+            return
+        }
+
+        // 3. Normal delete before cursor (respects selection if any)
+        val selected = ic.getSelectedText(0)
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingText(1, 0)
+        }
+        updateAutoCapitalization()
+    }
+
+    override fun onDeleteWord() {
+        val ic = currentInputConnection ?: return
+        pendingUndo = null
+        if (composing.isNotEmpty()) {
+            clearComposingState()
+            ic.commitText("", 1)
+            keyboardView?.setSuggestions(emptyList(), highlightCenter = false)
+            return
+        }
+        val before = ic.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+        var i = before.length - 1
+        while (i >= 0 && before[i].isWhitespace()) i--
+        while (i >= 0 && !before[i].isWhitespace()) i--
+        val delCount = before.length - (i + 1)
+        if (delCount > 0) {
+            ic.deleteSurroundingText(delCount, 0)
+        }
+        updateAutoCapitalization()
+    }
+
+    override fun onEnter() {
+        val ic = currentInputConnection ?: return
+        flushPendingUndoAsAccepted()
+        if (composing.isNotEmpty()) {
+            commitComposingWord(ic, trailingDelim = "")
+        }
+        val info = currentInputEditorInfo
+        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        if (!noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else {
+            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+        }
+        updateAutoCapitalization()
+    }
+
+    override fun onMoveCursor(delta: Int) {
+        val ic = currentInputConnection ?: return
+        if (composing.isNotEmpty()) {
+            ic.finishComposingText()
+            clearComposingState()
+        }
+        pendingUndo = null
+        val keyCode = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        repeat(kotlin.math.abs(delta).coerceAtMost(8)) {
+            sendDownUpKeyEvents(keyCode)
+        }
+    }
+
+    override fun onSuggestionTap(index: Int, text: String) {
+        val ic = currentInputConnection ?: return
+        val clean = text.removePrefix("\"").removeSuffix("\"")
+
+        // Tap quoted raw word to revert an active autocorrection
+        val undo = pendingUndo
+        if (undo != null && composing.isEmpty() && clean == undo.rawWord) {
+            val expectedSuffix = undo.correctedWord + undo.trailingDelim
+            val tail = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
+            if (tail == expectedSuffix) {
+                ic.deleteSurroundingText(expectedSuffix.length, 0)
+                ic.commitText(undo.rawWord + undo.trailingDelim, 1)
+                pendingUndo = null
+                engine.recordReverted(undo.rawWord, undo.correctedWord)
+                if (loggingAllowed) {
+                    telemetry.logCorrection(
+                        displayId = currentDisplayId,
+                        appCategory = appCategory,
+                        contextPrev = undo.contextBefore,
+                        rawTyped = undo.rawWord,
+                        proposed = undo.correctedWord,
+                        finalWord = undo.rawWord,
+                        outcome = "tap_raw",
+                        isAccent = undo.isAccent,
+                        confidence = undo.confidence
+                    )
+                    telemetry.recordPersonalVocab(undo.rawWord, "reverted_protect")
+                }
+                return
+            }
+        }
+
+        if (composing.isNotEmpty()) {
+            val raw = composing.toString()
+            val ctx = getContextBeforeCursor().removeSuffix(raw)
+            clearComposingState()
+            ic.commitText("$clean ", 1)
+            if (loggingAllowed) {
+                telemetry.logCorrection(
+                    displayId = currentDisplayId,
+                    appCategory = appCategory,
+                    contextPrev = ctx,
+                    rawTyped = raw,
+                    proposed = clean,
+                    finalWord = clean,
+                    outcome = "tap_suggestion",
+                    isAccent = false,
+                    confidence = 1f
+                )
+            }
+        } else {
+            ic.commitText("$clean ", 1)
+        }
+        updateAutoCapitalization()
+        val next = engine.predictNextWords(getContextBeforeCursor(), 3)
+        keyboardView?.setSuggestions(next, highlightCenter = false)
+    }
+
+    override fun onNextIme() {
+        switchToNextInputMethod(false)
+    }
+
+    private fun updateLiveSuggestions() {
+        val kv = keyboardView ?: return
+        val raw = composing.toString()
+        if (!autocorrectEnabled || raw.isEmpty()) {
+            kv.setSuggestions(emptyList(), highlightCenter = false)
+            return
+        }
+        val ctx = getContextBeforeCursor().removeSuffix(raw)
+        val suggs = engine.suggestWhileTyping(currentDisplayId, raw, composingTouches, ctx)
+        // iOS-style bar: [ "raw" | best_candidate | alt_candidate ]
+        val bar = ArrayList<String>(3)
+        val top = suggs.firstOrNull()
+        if (top != null && top != raw) {
+            bar.add("\"$raw\"")
+            bar.add(top)
+            suggs.drop(1).firstOrNull { it != raw && it != top }?.let { bar.add(it) }
+            kv.setSuggestions(bar, highlightCenter = true)
+        } else {
+            suggs.take(3).forEach { bar.add(it) }
+            kv.setSuggestions(bar, highlightCenter = false)
+        }
+    }
+
+    private fun logTouches(word: String, touches: List<TouchSample>) {
+        val n = touches.size
+        val ks = CharArray(n) { touches[it].key }
+        val xs = FloatArray(n) { touches[it].x }
+        val ys = FloatArray(n) { touches[it].y }
+        val dts = IntArray(n) { touches[it].dtMs }
+        telemetry.logTouchBatch(currentDisplayId, word, ks, xs, ys, dts)
+    }
+
+    private fun saveCalibrationAsync() {
+        scope.launch {
+            try {
+                engine.saveCalibration(applicationContext, 0)
+                engine.saveCalibration(applicationContext, 1)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    companion object {
+        const val PREFS_NAME = "monolith_keyboard_prefs"
+        const val KEY_AUTOCORRECT_ENABLED = "autocorrect_enabled"
+        const val KEY_AUTO_CAP = "auto_cap"
+        const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
+        const val KEY_HAPTIC_ENABLED = "haptic_enabled"
+        const val KEY_HAPTIC_STRENGTH = "haptic_strength"
+        const val KEY_KEY_PREVIEW = "key_preview"
+        const val KEY_TELEMETRY_ENABLED = "local_telemetry_enabled"
+    }
+}

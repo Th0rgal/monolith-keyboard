@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Orb Monolith Dark: obsidian frame #1A1A1C, crisp #F4F4F5 white monolith pane, #141414 carved keys + #199E70 dot -->
+    <path
+        android:fillColor="#1A1A1C"
+        android:strokeColor="#2C2C30"
+        android:strokeWidth="1.6"
+        android:pathData="M34,32 L74,32 Q80,32 80,38 L80,70 Q80,76 74,76 L34,76 Q28,76 28,70 L28,38 Q28,32 34,32 Z" />
+    <path
+        android:fillColor="#F4F4F5"
+        android:pathData="M36,37 L72,37 Q75,37 75,40 L75,68 Q75,71 72,71 L36,71 Q33,71 33,68 L33,40 Q33,37 36,37 Z" />
+    <path android:fillColor="#141414" android:pathData="M39,44 h5 v4 h-5 z M47,44 h5 v4 h-5 z M55,44 h5 v4 h-5 z M63,44 h6 v4 h-6 z" />
+    <path android:fillColor="#141414" android:pathData="M41,52 h5 v4 h-5 z M49,52 h5 v4 h-5 z M57,52 h5 v4 h-5 z" />
+    <path android:fillColor="#141414" android:pathData="M43,61 h22 v3.5 h-22 z" />
+    <path android:fillColor="#199E70" android:pathData="M67,54 m-2.3,0 a2.3,2.3 0 1,0 4.6,0 a2.3,2.3 0 1,0 -4.6,0" />
+</vector>
