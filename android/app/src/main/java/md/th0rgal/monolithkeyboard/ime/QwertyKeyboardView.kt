@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
@@ -158,7 +159,6 @@ class QwertyKeyboardView(
     }
 
     private val density = resources.displayMetrics.density
-    private val scaledDensity = resources.displayMetrics.scaledDensity
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -184,11 +184,12 @@ class QwertyKeyboardView(
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-        textSize = 10.5f * scaledDensity
+        textSize = sp(10.5f)
     }
 
     private fun dp(v: Float): Float = v * density
-    private fun sp(v: Float): Float = v * scaledDensity
+    private fun sp(v: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
     private fun currentPalette(): Palette {
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==

@@ -6,6 +6,8 @@
 #include <mutex>
 
 #ifdef MONOLITH_WITH_LLAMA
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "llama.h"
 #endif
 
@@ -61,6 +63,7 @@ bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n
     return false;
 #else
     std::lock_guard<std::mutex> lock(impl_->mu);
+    llama_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
     llama_backend_init();
 
     llama_model_params mparams = llama_model_default_params();
@@ -177,8 +180,17 @@ std::vector<float> LlamaReranker::scoreCandidates(
     std::lock_guard<std::mutex> lock(impl_->mu);
     auto t_start = std::chrono::steady_clock::now();
 
+    // GPT-2 ByteLevel BPE attaches spaces to the START of words ("Ġword").
+    // Strip trailing space from context_prefix and prepend a single space to each candidate
+    // so every candidate hits the exact in-distribution "Ġword" BPE token!
+    std::string trimmed_ctx = context_prefix;
+    const bool had_trailing_space = !trimmed_ctx.empty() && trimmed_ctx.back() == ' ';
+    while (!trimmed_ctx.empty() && trimmed_ctx.back() == ' ') {
+        trimmed_ctx.pop_back();
+    }
+
     // Trim context to last ~48 tokens so KV eval stays <3 ms
-    std::vector<llama_token> prefix = tokenizeText(impl_->vocab, context_prefix, /*add_bos=*/true);
+    std::vector<llama_token> prefix = tokenizeText(impl_->vocab, trimmed_ctx, /*add_bos=*/true);
     const size_t max_prefix = static_cast<size_t>(std::max(16, impl_->n_ctx - 24));
     if (prefix.size() > max_prefix) {
         llama_token bos = llama_vocab_bos(impl_->vocab);
@@ -215,16 +227,13 @@ std::vector<float> LlamaReranker::scoreCandidates(
         }
     }
 
-    const bool prefix_ends_space = !context_prefix.empty() && context_prefix.back() == ' ';
+    const bool prepend_space = !trimmed_ctx.empty() && (had_trailing_space || trimmed_ctx.back() != '\'');
     std::vector<float> scores(candidates.size(), -18.0f);
     auto* mem = llama_get_memory(impl_->ctx);
     const llama_pos base_pos = static_cast<llama_pos>(prefix.size());
 
     for (size_t ci = 0; ci < candidates.size(); ++ci) {
-        // Tokenize candidate (with leading space if prefix doesn't already end with one and isn't empty)
-        std::string piece = (!context_prefix.empty() && !prefix_ends_space)
-                                ? (" " + candidates[ci])
-                                : candidates[ci];
+        std::string piece = prepend_space ? (" " + candidates[ci]) : candidates[ci];
         auto ctoks = tokenizeText(impl_->vocab, piece, /*add_bos=*/false);
         if (ctoks.empty()) continue;
 
@@ -278,6 +287,9 @@ std::vector<std::pair<std::string, float>> LlamaReranker::predictNextWords(
     std::lock_guard<std::mutex> lock(impl_->mu);
 
     std::string ctx_str = context_prefix;
+    while (!ctx_str.empty() && ctx_str.back() == ' ') {
+        ctx_str.pop_back();
+    }
     auto prefix = tokenizeText(impl_->vocab, ctx_str, /*add_bos=*/true);
     if (prefix.empty()) return {};
     const size_t max_prefix = static_cast<size_t>(std::max(16, impl_->n_ctx - 8));
@@ -328,3 +340,6 @@ std::vector<std::pair<std::string, float>> LlamaReranker::predictNextWords(
 }
 
 }  // namespace monolith
+#ifdef MONOLITH_WITH_LLAMA
+#pragma GCC diagnostic pop
+#endif

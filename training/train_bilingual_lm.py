@@ -299,9 +299,11 @@ def evaluate_bilingual_sanity(model: LlamaForCausalLM, tok: PreTrainedTokenizerF
     with torch.no_grad():
         for ctx, cands in tests:
             scores = []
-            ctx_ids = [tok.bos_token_id] + tok.encode(ctx, add_special_tokens=False)
+            trimmed_ctx = ctx.rstrip(" ")
+            ctx_ids = [tok.bos_token_id] + tok.encode(trimmed_ctx, add_special_tokens=False)
             for cand in cands:
-                cand_ids = tok.encode(cand, add_special_tokens=False)
+                piece = (" " + cand) if trimmed_ctx else cand
+                cand_ids = tok.encode(piece, add_special_tokens=False)
                 full_ids = ctx_ids + cand_ids
                 inp = torch.tensor([full_ids], dtype=torch.long, device=device)
                 logits = model(inp).logits[0]
