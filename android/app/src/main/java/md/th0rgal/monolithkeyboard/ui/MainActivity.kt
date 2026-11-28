@@ -22,7 +22,7 @@ import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 import java.io.File
 
 /**
- * Companion Settings, Live Scratchpad & Private Telemetry Export screen.
+ * Companion Settings, Live Scratchpad, Subtlety Controls & Private Telemetry Inspector.
  * Designed in Thomas's Obsidian/Alabaster monochrome aesthetic with strict Light/Dark parity.
  */
 class MainActivity : AppCompatActivity() {
@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var telemetry: TypingTelemetryDb
     private lateinit var statsView: TextView
     private lateinit var modelStatusView: TextView
+    private lateinit var recentView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,13 +119,13 @@ class MainActivity : AppCompatActivity() {
         // Live test scratchpad
         col.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Zone de test (bilingue FR / EN + accents appui long)"
+                text = "Zone de test (FR / EN / accents appui long / Backspace undo)"
                 textSize = 15f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(fg)
             })
             addView(EditText(this@MainActivity).apply {
-                hint = "Tape ici : cest deja beaucoup plus agreable, let's test the keyboard..."
+                hint = "Ex: cest deja beaucoup plus agreable, I dont think we need google..."
                 setHintTextColor(muted)
                 setTextColor(fg)
                 minLines = 3
@@ -140,6 +141,51 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = px(10) }
             })
+        })
+
+        // Subtlety preset card
+        col.addView(card().apply {
+            addView(TextView(this@MainActivity).apply {
+                text = "Subtilité de l'autocorrection"
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(fg)
+            })
+            val presetNames = listOf("Ultra-Subtil", "iOS Équilibré", "Actif")
+            val presetRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, px(10), 0, px(2))
+            }
+            val buttons = ArrayList<Button>(3)
+            fun stylePresetButtons(selected: Int) {
+                for (i in buttons.indices) {
+                    val active = (i == selected)
+                    buttons[i].setTextColor(if (active) 0xFFFFFFFF.toInt() else fg)
+                    buttons[i].background = GradientDrawable().apply {
+                        setColor(if (active) accent else if (isDark) 0xFF28282D.toInt() else 0xFFEAECEF.toInt())
+                        cornerRadius = 8f * dp
+                    }
+                }
+            }
+            val currentPreset = prefs.getInt(MonolithImeService.KEY_SUBTLETY_PRESET, 1)
+            for (i in presetNames.indices) {
+                val b = Button(this@MainActivity).apply {
+                    text = presetNames[i]
+                    isAllCaps = false
+                    textSize = 12.5f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (i > 0) marginStart = px(6)
+                    }
+                    setOnClickListener {
+                        prefs.edit().putInt(MonolithImeService.KEY_SUBTLETY_PRESET, i).apply()
+                        stylePresetButtons(i)
+                    }
+                }
+                buttons.add(b)
+                presetRow.addView(b)
+            }
+            stylePresetButtons(currentPreset)
+            addView(presetRow)
         })
 
         // Settings toggles
@@ -256,6 +302,14 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Logs locaux effacés.", Toast.LENGTH_SHORT).show()
                 refreshStats()
             })
+
+            recentView = TextView(this@MainActivity).apply {
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(muted)
+                setPadding(0, px(10), 0, 0)
+            }
+            addView(recentView)
         })
 
         setContentView(root)
@@ -275,18 +329,34 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStats() {
         val gguf = File(filesDir, "monolith-bilingual-fr-en.gguf")
         val personal = File(filesDir, "personal_lexicon.tsv")
+        val cal0 = File(filesDir, "spatial_cal_d0.json")
+        val cal1 = File(filesDir, "spatial_cal_d1.json")
+
         val ggufInfo = if (gguf.exists()) {
-            "Transformer GGUF : chargé (${gguf.length() / (1024 * 1024)} MiB)"
+            "Transformer GGUF : actif (${gguf.length() / (1024 * 1024)} MiB)"
         } else {
-            "Transformer GGUF : mode lexique rapide (ajoute monolith-bilingual-fr-en.gguf dans files/)"
+            "Transformer GGUF : embarqué ou en attente dans files/"
         }
         val persInfo = if (personal.exists()) " · Dico perso : ${personal.readLines().size} mots" else ""
-        modelStatusView.text = ggufInfo + persInfo
+        val calInfo = " · Calib D0:${if (cal0.exists()) "✓" else "init"} D1:${if (cal1.exists()) "✓" else "init"}"
+        modelStatusView.text = ggufInfo + persInfo + calInfo
 
         val st = telemetry.getStats()
         statsView.text =
-            "Touches loggées : ${st.touchCount} · Corrections : ${st.correctionCount} " +
-                "(acceptées : ${st.acceptedCount}, annulées Backspace : ${st.revertedCount}) · " +
-                "Vocab appris : ${st.personalVocabCount}"
+            "Touches : ${st.touchCount} · Corrections : ${st.correctionCount} " +
+                "(✓ ${st.acceptedCount} / ↩ ${st.revertedCount}) · Vocab appris : ${st.personalVocabCount}"
+
+        val recent = telemetry.getRecentCorrections(10)
+        recentView.text = if (recent.isEmpty()) {
+            "Dernières corrections : aucune pour le moment."
+        } else {
+            buildString {
+                appendLine("Dernières corrections observées :")
+                for (r in recent) {
+                    val mark = if (r.outcome.startsWith("reverted") || r.outcome == "tap_raw") "↩" else "✓"
+                    appendLine("  $mark ${r.rawTyped} → ${r.finalWord} (${r.outcome})")
+                }
+            }.trimEnd()
+        }
     }
 }

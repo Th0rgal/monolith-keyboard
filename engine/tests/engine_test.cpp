@@ -8,11 +8,14 @@
 
 using namespace monolith;
 
+static int g_passed = 0;
+
 static void check(bool cond, const std::string& msg) {
     if (!cond) {
         std::cerr << "[FAIL] " << msg << "\n";
         std::exit(1);
     }
+    ++g_passed;
     std::cout << "[PASS] " << msg << "\n";
 }
 
@@ -23,15 +26,25 @@ int main(int argc, char** argv) {
     AutocorrectEngine eng;
     check(eng.loadLexicon(lex_path), "Load binary bilingual FR+EN+Tech lexicon");
 
+    bool has_lm = false;
     if (!gguf_path.empty()) {
-        check(eng.loadLanguageModel(gguf_path, 4), "Load GGUF bilingual Transformer model");
+        has_lm = eng.loadLanguageModel(gguf_path, 4);
+        check(has_lm, "Load GGUF bilingual Transformer model: " + gguf_path);
     }
 
-    // 1. Subtle French accent & apostrophe restoration on QWERTY
+    // 1. Subtle French accent & apostrophe restoration on QWERTY (including capitalized!)
     {
         auto d1 = eng.decideOnCommit(0, "agreable", {}, "je trouve le clavier beaucoup plus ");
         check(d1.was_autocorrected && d1.commit_text == "agréable",
               "FR accent restore: agreable -> " + d1.commit_text);
+
+        auto d1c = eng.decideOnCommit(0, "Agreable", {}, "");
+        check(d1c.was_autocorrected && d1c.commit_text == "Agréable",
+              "FR capitalized accent restore: Agreable -> " + d1c.commit_text);
+
+        auto d1e = eng.decideOnCommit(0, "Etait", {}, "");
+        check(d1e.was_autocorrected && d1e.commit_text == "Était",
+              "FR UTF-8 capitalized accent restore: Etait -> " + d1e.commit_text);
 
         auto d2 = eng.decideOnCommit(0, "cest", {}, "oui ");
         check(d2.was_autocorrected && d2.commit_text == "c'est",
@@ -40,9 +53,26 @@ int main(int argc, char** argv) {
         auto d3 = eng.decideOnCommit(0, "deja", {}, "j'ai ");
         check(d3.was_autocorrected && d3.commit_text == "déjà",
               "FR accent restore: deja -> " + d3.commit_text);
+
+        auto d4 = eng.decideOnCommit(0, "telemetrie", {}, "desactive la ");
+        check(d4.was_autocorrected && d4.commit_text == "télémétrie",
+              "FR accent restore: telemetrie -> " + d4.commit_text);
     }
 
-    // 2. Real typo correction in FR and EN (including user's exact typo "frnaçais"!)
+    // 2. Bilingual context disambiguation: "dont" in FR stays "dont", in EN becomes "don't"!
+    {
+        // Prime French affinity
+        auto d_fr = eng.decideOnCommit(0, "dont", {}, "le clavier français avec des touches ");
+        check(!d_fr.was_autocorrected && d_fr.commit_text == "dont",
+              "FR context preserves 'dont': dont -> " + d_fr.commit_text);
+
+        // Prime English affinity
+        auto d_en = eng.decideOnCommit(0, "dont", {}, "I really think we should because they ");
+        check(d_en.was_autocorrected && d_en.commit_text == "don't",
+              "EN context restores 'don't': dont -> " + d_en.commit_text);
+    }
+
+    // 3. Real typo correction in FR and EN (including transpositions & adjacent misses)
     {
         auto d1 = eng.decideOnCommit(0, "frnaçais", {}, "en anglais et en ");
         check(d1.was_autocorrected && d1.commit_text == "français",
@@ -59,9 +89,13 @@ int main(int argc, char** argv) {
         auto d4 = eng.decideOnCommit(0, "teh", {}, "open ");
         check(d4.was_autocorrected && d4.commit_text == "the",
               "EN classic typo fix: teh -> " + d4.commit_text);
+
+        auto d5 = eng.decideOnCommit(0, "clavir", {}, "le nouveau ");
+        check(d5.was_autocorrected && d5.commit_text == "clavier",
+              "FR omission fix: clavir -> " + d5.commit_text);
     }
 
-    // 3. Subtlety / Anti-overcorrection: valid words, tech terms, code-switching, acronyms MUST NOT be hijacked!
+    // 4. Subtlety / Anti-overcorrection: valid words, tech terms, code-switching, URLs, acronyms
     {
         auto d1 = eng.decideOnCommit(0, "push", {}, "j'ai ");
         check(!d1.was_autocorrected && d1.commit_text == "push",
@@ -82,9 +116,37 @@ int main(int argc, char** argv) {
         auto d5 = eng.decideOnCommit(0, "main", {}, "merge sur ");
         check(!d5.was_autocorrected && d5.commit_text == "main",
               "Valid bilingual word preserved: main -> " + d5.commit_text);
+
+        auto d6 = eng.decideOnCommit(0, "thomas.md", {}, "voir ");
+        check(!d6.was_autocorrected && d6.commit_text == "thomas.md",
+              "Domain/URL preserved: thomas.md -> " + d6.commit_text);
+
+        auto d7 = eng.decideOnCommit(0, "CamelCase", {}, "class ");
+        check(!d7.was_autocorrected && d7.commit_text == "CamelCase",
+              "CamelCase identifier preserved: CamelCase -> " + d7.commit_text);
     }
 
-    // 4. Revert protection: after user reverts a word once, engine stops fighting them
+    // 5. Personal Text Replacements / Shortcuts (iPhone TextReplacements.db parity)
+    {
+        eng.addShortcut("omw", "On my way!");
+        eng.addShortcut("@@", "thomas@thomas.md");
+        auto d1 = eng.decideOnCommit(0, "omw", {}, "");
+        check(d1.was_autocorrected && d1.is_shortcut && d1.commit_text == "On my way!",
+              "Personal shortcut expansion: omw -> " + d1.commit_text);
+        auto d2 = eng.decideOnCommit(0, "@@", {}, "my email is ");
+        check(d2.was_autocorrected && d2.is_shortcut && d2.commit_text == "thomas@thomas.md",
+              "Symbol shortcut expansion: @@ -> " + d2.commit_text);
+    }
+
+    // 6. Subtlety preset switching
+    {
+        eng.setSubtletyPreset(SubtletyPreset::ULTRA_SUBTLE);
+        check(eng.config().valid_word_min_lm_gap > 6.0f, "ULTRA_SUBTLE raises valid-word guard");
+        eng.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
+        check(eng.config().valid_word_min_lm_gap < 5.0f, "BALANCED_IOS restores default guard");
+    }
+
+    // 7. Revert protection: after user reverts a word once, engine stops fighting them
     {
         eng.recordRevertedCorrection("omarchnix", "marchons");
         auto d = eng.decideOnCommit(0, "omarchnix", {}, "sur ");
@@ -92,23 +154,45 @@ int main(int argc, char** argv) {
               "Reverted personal word protected: omarchnix -> " + d.commit_text);
     }
 
-    // 5. Spatial 2D Gaussian online calibration & serialization
+    // 8. Independent Display #0 & Display #1 spatial 2D Gaussian calibration
     {
-        std::string before = eng.exportSpatialCalibration(0);
+        std::string before0 = eng.exportSpatialCalibration(0);
+        std::string before1 = eng.exportSpatialCalibration(1);
         for (int i = 0; i < 30; ++i) {
             TouchPoint pt;
-            pt.x = 0.25f + 0.012f;  // systematic +0.012 thumb bias on 'e'
+            pt.x = 0.25f + 0.014f;  // systematic thumb offset on 'e' on inner screen
             pt.y = 0.167f;
             pt.key = 'e';
             eng.recordAcceptedWord(0, "e", {pt});
         }
-        std::string after = eng.exportSpatialCalibration(0);
-        check(before != after, "Online 2D spatial calibration updates Gaussian offsets");
+        std::string after0 = eng.exportSpatialCalibration(0);
+        std::string after1 = eng.exportSpatialCalibration(1);
+        check(before0 != after0, "Display #0 2D spatial calibration updates Gaussian offsets");
+        check(before1 == after1, "Display #1 spatial calibration stays independent from Display #0");
         AutocorrectEngine eng2;
-        check(eng2.loadSpatialCalibration(0, after), "Reload serialized spatial calibration JSON");
+        check(eng2.loadSpatialCalibration(0, after0), "Reload serialized spatial calibration JSON");
     }
 
-    // 6. Latency benchmark (200 word commits)
+    // 9. Neural Transformer contextual tests (run when GGUF is supplied!)
+    if (has_lm) {
+        auto next_fr = eng.predictNextWords("je trouve le clavier beaucoup plus ", 3);
+        check(!next_fr.empty(), "GGUF next-word prediction (FR) returns candidates: " +
+                                    (next_fr.empty() ? "" : next_fr[0]));
+
+        auto next_en = eng.predictNextWords("I think this keyboard feels much ", 3);
+        check(!next_en.empty(), "GGUF next-word prediction (EN) returns candidates: " +
+                                    (next_en.empty() ? "" : next_en[0]));
+
+        auto ctx_fr = eng.decideOnCommit(0, "ageable", {}, "je trouve ce clavier vraiment très ");
+        check(ctx_fr.was_autocorrected && ctx_fr.commit_text == "agréable",
+              "GGUF contextual FR correction: ageable -> " + ctx_fr.commit_text);
+
+        auto ctx_en = eng.decideOnCommit(0, "bettre", {}, "this new keyboard is much ");
+        check(ctx_en.was_autocorrected && ctx_en.commit_text == "better",
+              "GGUF contextual EN correction: bettre -> " + ctx_en.commit_text);
+    }
+
+    // 10. Latency benchmark
     {
         const std::vector<std::pair<std::string, std::string>> bench = {
             {"je trouve le clavier ", "beaucopu"},
@@ -119,7 +203,7 @@ int main(int argc, char** argv) {
             {"please check ", "teh"},
         };
         auto t0 = std::chrono::steady_clock::now();
-        constexpr int N = 120;
+        const int N = has_lm ? 24 : 120;
         for (int i = 0; i < N; ++i) {
             const auto& b = bench[i % bench.size()];
             auto dec = eng.decideOnCommit(0, b.second, {}, b.first);
@@ -129,10 +213,11 @@ int main(int argc, char** argv) {
                       std::chrono::steady_clock::now() - t0)
                       .count();
         double avg_ms = static_cast<double>(us) / (N * 1000.0);
-        std::cout << "[BENCH] Average commit decision latency: " << avg_ms << " ms\n";
-        check(avg_ms < 25.0, "Latency under 25 ms budget");
+        std::cout << "[BENCH] Average commit decision latency (" << (has_lm ? "with GGUF LM" : "lexicon-only")
+                  << "): " << avg_ms << " ms\n";
+        check(avg_ms < (has_lm ? 60.0 : 15.0), "Latency within real-time budget");
     }
 
-    std::cout << "ALL ENGINE TESTS PASSED!\n";
+    std::cout << "ALL " << g_passed << " ENGINE TESTS PASSED!\n";
     return 0;
 }

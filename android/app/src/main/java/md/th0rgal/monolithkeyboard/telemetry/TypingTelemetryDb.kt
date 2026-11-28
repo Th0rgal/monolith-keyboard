@@ -8,6 +8,14 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
+data class CorrectionRecord(
+    val rawTyped: String,
+    val proposed: String,
+    val finalWord: String,
+    val outcome: String,
+    val isAccent: Boolean
+)
+
 data class TelemetryStats(
     val touchCount: Long,
     val correctionCount: Long,
@@ -176,6 +184,32 @@ class TypingTelemetryDb(context: Context) :
             revertedCount = count("SELECT COUNT(*) FROM correction_events WHERE outcome='reverted_backspace'"),
             personalVocabCount = count("SELECT COUNT(*) FROM personal_vocab")
         )
+    }
+
+    fun getRecentCorrections(limit: Int = 12): List<CorrectionRecord> {
+        val out = ArrayList<CorrectionRecord>(limit)
+        readableDatabase.rawQuery(
+            """
+            SELECT raw_typed, proposed, final_word, outcome, is_accent
+            FROM correction_events
+            WHERE outcome IN ('accepted', 'reverted_backspace', 'tap_raw', 'tap_suggestion')
+            ORDER BY id DESC LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    CorrectionRecord(
+                        rawTyped = c.getString(0),
+                        proposed = c.getString(1),
+                        finalWord = c.getString(2),
+                        outcome = c.getString(3),
+                        isAccent = c.getInt(4) == 1
+                    )
+                )
+            }
+        }
+        return out
     }
 
     fun exportToJsonl(outDir: File): Pair<File, File> {

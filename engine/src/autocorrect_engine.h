@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "lexicon.h"
@@ -9,20 +10,44 @@
 
 namespace monolith {
 
+enum class SubtletyPreset : int {
+    ULTRA_SUBTLE = 0,  // Only accents/contractions & obvious OOV typos
+    BALANCED_IOS = 1,  // Default iOS-like subtle bilingual FR/EN feel
+    HELPFUL = 2        // More proactive rescue for very fast sloppy tapping
+};
+
 struct SubtletyConfig {
-    // Thresholds calibrated for "subtle iOS-like" bilingual FR/EN autocorrect:
-    // 1. If raw_typed is NOT a valid word in FR/EN/personal, auto-correct when top candidate beats raw cleanly.
-    float oov_min_score_gap = 0.0f;
-    // 2. If raw_typed IS already a valid word (without needing accents), only replace if contextual LM + spatial
-    //    advantage is overwhelming (prevents frustrating cross-language overcorrections!).
     float valid_word_min_lm_gap = 4.2f;
-    // 3. Accent/apostrophe restoration (folded(cand) == folded(raw), e.g. "deja"->"déjà", "cest"->"c'est"):
-    //    apply smoothly with low friction when the accented form is clearly dominant.
     float accent_restore_min_margin = 0.45f;
-    // 4. Weight of Transformer contextual log-prob vs spatial+unigram score
     float lm_weight = 1.05f;
-    // 5. Max wall-clock ms for on-device Transformer reranking
+    float max_oov_spatial_penalty_ed1 = -4.6f;
+    float max_oov_spatial_penalty_ed2 = -6.5f;
     int lm_budget_ms = 22;
+
+    static SubtletyConfig forPreset(SubtletyPreset preset) {
+        SubtletyConfig c;
+        switch (preset) {
+            case SubtletyPreset::ULTRA_SUBTLE:
+                c.valid_word_min_lm_gap = 6.5f;
+                c.accent_restore_min_margin = 0.65f;
+                c.max_oov_spatial_penalty_ed1 = -3.6f;
+                c.max_oov_spatial_penalty_ed2 = -5.2f;
+                break;
+            case SubtletyPreset::BALANCED_IOS:
+                c.valid_word_min_lm_gap = 4.2f;
+                c.accent_restore_min_margin = 0.45f;
+                c.max_oov_spatial_penalty_ed1 = -4.6f;
+                c.max_oov_spatial_penalty_ed2 = -6.5f;
+                break;
+            case SubtletyPreset::HELPFUL:
+                c.valid_word_min_lm_gap = 2.9f;
+                c.accent_restore_min_margin = 0.30f;
+                c.max_oov_spatial_penalty_ed1 = -5.4f;
+                c.max_oov_spatial_penalty_ed2 = -7.5f;
+                break;
+        }
+        return c;
+    }
 };
 
 struct CommitDecision {
@@ -30,6 +55,7 @@ struct CommitDecision {
     std::string raw_text;
     bool was_autocorrected = false;
     bool is_accent_only = false;
+    bool is_shortcut = false;
     float confidence = 0.0f;
     std::vector<std::string> suggestions;  // up to 3 suggestions for the top bar
 };
@@ -40,11 +66,17 @@ public:
 
     bool loadLexicon(const std::string& bin_path);
     size_t loadPersonalDictionary(const std::string& path);
+    size_t loadShortcuts(const std::string& path);
+    void addShortcut(const std::string& trigger, const std::string& expansion);
+
     bool loadLanguageModel(const std::string& gguf_path, int n_threads = 4);
+    bool isLanguageModelLoaded() const { return reranker_.isLoaded(); }
+
     bool loadSpatialCalibration(int display_id, const std::string& json_text);
     std::string exportSpatialCalibration(int display_id) const;
 
     void setConfig(const SubtletyConfig& cfg) { cfg_ = cfg; }
+    void setSubtletyPreset(SubtletyPreset preset) { cfg_ = SubtletyConfig::forPreset(preset); }
     const SubtletyConfig& config() const { return cfg_; }
 
     // Real-time suggestions while typing the current word (<2 ms, lexicon + spatial only)
@@ -77,6 +109,7 @@ private:
     SpatialModel spatial_d1_;  // Razr 60 Ultra cover display (Display #1)
     LlamaReranker reranker_;
     SubtletyConfig cfg_;
+    std::unordered_map<std::string, std::string> shortcuts_;
 
     // Rolling smooth language affinity in [-1.0 (EN), +1.0 (FR)]
     float fr_affinity_ = 0.0f;

@@ -18,11 +18,13 @@ echo "=== Enabling and selecting Monolith Keyboard IME ==="
 adb shell ime enable "$IME"
 adb shell ime set "$IME"
 
-if [ -f "personal_lexicon.tsv" ]; then
-  echo "=== Pushing personal_lexicon.tsv ==="
-  adb push personal_lexicon.tsv /sdcard/Download/personal_lexicon.tsv
-  adb shell su -c "cp /sdcard/Download/personal_lexicon.tsv /data/data/$PKG/files/personal_lexicon.tsv && chown \$(stat -c '%u:%g' /data/data/$PKG/files) /data/data/$PKG/files/personal_lexicon.tsv && rm -f /sdcard/Download/personal_lexicon.tsv"
-fi
+for f in personal_lexicon.tsv shortcuts.tsv spatial_cal_d0.json spatial_cal_d1.json; do
+  if [ -f "$f" ]; then
+    echo "=== Pushing $f ==="
+    adb push "$f" "/sdcard/Download/$f"
+    adb shell su -c "cp /sdcard/Download/$f /data/data/$PKG/files/$f && chown \$(stat -c '%u:%g' /data/data/$PKG/files) /data/data/$PKG/files/$f && chmod 600 /data/data/$PKG/files/$f && rm -f /sdcard/Download/$f"
+  fi
+done
 
 echo "=== Done! Active IME: ==="
 adb shell settings get secure default_input_method

@@ -49,6 +49,13 @@ class NativeEngine {
             Log.i(TAG, "Loaded personal dictionary: $n words")
         }
 
+        // Load personal text replacement shortcuts (imported from iPhone TextReplacements.db)
+        val shortcutsFile = File(filesDir, "shortcuts.tsv")
+        if (shortcutsFile.exists()) {
+            val n = nativeLoadShortcuts(ptr, shortcutsFile.absolutePath)
+            Log.i(TAG, "Loaded shortcuts: $n entries")
+        }
+
         // Load per-display spatial calibration JSON if present
         for (displayId in intArrayOf(0, 1)) {
             val calFile = File(filesDir, "spatial_cal_d$displayId.json")
@@ -90,6 +97,16 @@ class NativeEngine {
     fun reloadPersonalDict(path: String): Int {
         if (ptr == 0L) return 0
         return nativeLoadPersonalDict(ptr, path)
+    }
+
+    fun reloadShortcuts(path: String): Int {
+        if (ptr == 0L) return 0
+        return nativeLoadShortcuts(ptr, path)
+    }
+
+    fun setSubtletyPreset(level: Int) {
+        if (ptr == 0L) return
+        nativeSetSubtlety(ptr, level.coerceIn(0, 2))
     }
 
     fun suggestWhileTyping(
@@ -203,6 +220,8 @@ class NativeEngine {
     private external fun nativeDestroy(ptr: Long)
     private external fun nativeLoadLexicon(ptr: Long, path: String): Boolean
     private external fun nativeLoadPersonalDict(ptr: Long, path: String): Int
+    private external fun nativeLoadShortcuts(ptr: Long, path: String): Int
+    private external fun nativeSetSubtlety(ptr: Long, preset: Int)
     private external fun nativeLoadModel(ptr: Long, ggufPath: String, threads: Int): Boolean
     private external fun nativeLoadCalibration(ptr: Long, displayId: Int, json: String): Boolean
     private external fun nativeExportCalibration(ptr: Long, displayId: Int): String

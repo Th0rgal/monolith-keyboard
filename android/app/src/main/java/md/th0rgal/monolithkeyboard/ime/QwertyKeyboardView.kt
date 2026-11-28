@@ -41,7 +41,7 @@ class QwertyKeyboardView(
         fun onNextIme()
     }
 
-    enum class Layer { LETTERS, SYMBOLS_1, SYMBOLS_2 }
+    enum class Layer { LETTERS, SYMBOLS_1, SYMBOLS_2, EMOJI }
     enum class ShiftState { OFF, ONCE, CAPS_LOCK }
 
     private data class KeyBox(
@@ -293,6 +293,14 @@ class QwertyKeyboardView(
                 row2 = listOf(".", ",", "?", "!", "'"),
                 toggleCode = "SYM1",
                 toggleLabel = "123"
+            )
+            Layer.EMOJI -> buildSymbolRows(
+                padX, row0Top, usableW, unitW, keyH, gapX, gapY,
+                row0 = listOf("😂", "❤️", "👍", "🔥", "🙏", "😊", "😅", "🤔", "👀", "✨"),
+                row1 = listOf("🚀", "🎉", "💯", "🙌", "😎", "🤝", "👌", "🤯", "😢", "💪"),
+                row2 = listOf("⚡", "🧠", "✅", "❌", "🇫🇷"),
+                toggleCode = "ABC",
+                toggleLabel = "ABC"
             )
         }
 
@@ -691,6 +699,20 @@ class QwertyKeyboardView(
                         haptics.trigger(
                             if (key.code == "ENTER") HapticFeedback.Kind.SPACE_OR_ENTER else HapticFeedback.Kind.LETTER
                         )
+                        // Long-press 123 opens minimalist offline Emoji layer
+                        if (key.code == "SYM1") {
+                            val r = Runnable {
+                                if (activePointers[pid] == key) {
+                                    activePointers.remove(pid)
+                                    haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
+                                    layer = Layer.EMOJI
+                                    rebuildKeys(width)
+                                    invalidate()
+                                }
+                            }
+                            pendingLongPress = r
+                            handler.postDelayed(r, 240L)
+                        }
                         // Schedule long-press accent popup for letters/punctuation that have accents
                         if (key.code.length == 1 && ACCENTS_MAP.containsKey(key.code[0])) {
                             val r = Runnable {

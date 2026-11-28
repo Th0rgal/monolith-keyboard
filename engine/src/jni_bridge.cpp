@@ -84,6 +84,23 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadPersonalDict(
     return static_cast<jint>(eng->loadPersonalDictionary(jstrToStd(env, path)));
 }
 
+JNIEXPORT jint JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadShortcuts(
+    JNIEnv* env, jobject, jlong ptr, jstring path) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return 0;
+    return static_cast<jint>(eng->loadShortcuts(jstrToStd(env, path)));
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeSetSubtlety(
+    JNIEnv*, jobject, jlong ptr, jint preset) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return;
+    auto p = static_cast<monolith::SubtletyPreset>(preset < 0 ? 0 : (preset > 2 ? 2 : preset));
+    eng->setSubtletyPreset(p);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadModel(
     JNIEnv* env, jobject, jlong ptr, jstring gguf_path, jint threads) {

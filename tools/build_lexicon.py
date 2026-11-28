@@ -148,7 +148,8 @@ NOISE_DROP = {
 
 
 def build_lexicon(out_path: Path, cache_dir: Path, personal_path: Path | None, max_per_lang: int):
-    entries: Dict[str, Tuple[int, float]] = {}  # word -> (flags, total_count)
+    # Track per-language normalized mass so subtitle cross-bleed (e.g. "really" in FR subs) doesn't pollute language flags
+    entries: Dict[str, list] = {}  # word -> [fr_mass, en_mass, extra_flags]
 
     def add_word(word: str, count: float, flag: int, allow_noise: bool = False):
         w = word.replace("’", "'").strip()
@@ -159,13 +160,15 @@ def build_lexicon(out_path: Path, cache_dir: Path, personal_path: Path | None, m
         folded = fold_ascii(w)
         if not folded or len(folded) > 32:
             return
-        has_special = (w.lower() != folded)
-        f_bits = flag | (FLAG_ACCENT_OR_APOS if has_special else 0)
-        if w in entries:
-            old_f, old_c = entries[w]
-            entries[w] = (old_f | f_bits, max(old_c, count) + 0.15 * min(old_c, count))
-        else:
-            entries[w] = (f_bits, count)
+        rec = entries.get(w)
+        if rec is None:
+            rec = [0.0, 0.0, 0]
+            entries[w] = rec
+        if flag & FLAG_FR:
+            rec[0] = max(rec[0], count)
+        if flag & FLAG_EN:
+            rec[1] = max(rec[1], count)
+        rec[2] |= (flag & (FLAG_PERSONAL | FLAG_TECH))
 
     fr_list = fetch_freq_list(FR_URL, cache_dir / "fr_50k.txt", max_per_lang)
     en_list = fetch_freq_list(EN_URL, cache_dir / "en_50k.txt", max_per_lang)
@@ -175,7 +178,7 @@ def build_lexicon(out_path: Path, cache_dir: Path, personal_path: Path | None, m
     en_max = max((c for _, c in en_list), default=1)
     scale = 10_000_000.0
 
-    # Wait: keep "quelle" (valid French word!) while dropping "qu'elle" noise only
+    # Keep "quelle" (valid French word!) while dropping non-word subtitle noise
     NOISE_DROP.discard("quelle")
     for w, c in fr_list:
         add_word(w, c * (scale / fr_max), FLAG_FR)
@@ -193,12 +196,25 @@ def build_lexicon(out_path: Path, cache_dir: Path, personal_path: Path | None, m
         for line in personal_path.read_text(encoding="utf-8").splitlines():
             w = line.strip().split("\t")[0].strip()
             if w and VALID_WORD_RE.match(w):
-                add_word(w, 1_500_000.0, FLAG_PERSONAL | FLAG_FR | FLAG_EN)
+                add_word(w, 1_500_000.0, FLAG_PERSONAL | FLAG_FR | FLAG_EN, allow_noise=True)
 
-    total_mass = sum(c for _, c in entries.values()) + 1.0
+    final_entries: Dict[str, Tuple[int, float]] = {}
+    for w, (fr_m, en_m, extra) in entries.items():
+        folded = fold_ascii(w)
+        has_special = (w.lower() != folded)
+        flags = extra | (FLAG_ACCENT_OR_APOS if has_special else 0)
+        # Only assign a language flag if it has meaningful share (>= 5% of the stronger language)
+        if fr_m > 0.0 and fr_m >= 0.05 * en_m:
+            flags |= FLAG_FR
+        if en_m > 0.0 and en_m >= 0.05 * fr_m:
+            flags |= FLAG_EN
+        total_c = max(fr_m, en_m) + 0.15 * min(fr_m, en_m)
+        final_entries[w] = (flags, total_c)
+
+    total_mass = sum(c for _, c in final_entries.values()) + 1.0
 
     records = []
-    for word, (flags, count) in entries.items():
+    for word, (flags, count) in final_entries.items():
         folded = fold_ascii(word)
         log_freq = math.log((count + 1.0) / total_mass)
         records.append((folded, word, flags, log_freq))

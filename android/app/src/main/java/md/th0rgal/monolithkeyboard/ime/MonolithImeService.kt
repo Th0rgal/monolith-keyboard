@@ -151,6 +151,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         haptics.strength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.45f)
         telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
         doubleSpacePeriodEnabled = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
+        engine.setSubtletyPreset(prefs.getInt(KEY_SUBTLETY_PRESET, 1))
         keyboardView?.setShowKeyPreview(prefs.getBoolean(KEY_KEY_PREVIEW, true))
     }
 
@@ -240,6 +241,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (composing.isNotEmpty()) {
             commitComposingWord(ic, trailingDelim = text)
         } else {
+            // Smart iOS punctuation spacing: pull back auto-trailing space before , . ! ? ; : )
+            val isPullbackPunct = text.length == 1 && text[0] in ",.!?;:)"
+            if (isPullbackPunct && lastSpaceMs > 0L) {
+                val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+                if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                    ic.deleteSurroundingText(1, 0)
+                    ic.commitText("$text ", 1)
+                    updateAutoCapitalization()
+                    return
+                }
+            }
             ic.commitText(text, 1)
         }
         updateAutoCapitalization()
@@ -572,5 +584,6 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         const val KEY_HAPTIC_STRENGTH = "haptic_strength"
         const val KEY_KEY_PREVIEW = "key_preview"
         const val KEY_TELEMETRY_ENABLED = "local_telemetry_enabled"
+        const val KEY_SUBTLETY_PRESET = "subtlety_preset"
     }
 }

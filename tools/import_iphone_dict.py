@@ -68,6 +68,30 @@ def extract_from_dynamic_text(path: Path) -> Set[str]:
     return words
 
 
+def extract_shortcuts_from_db(path: Path) -> dict[str, str]:
+    shortcuts: dict[str, str] = {}
+    if not path.exists():
+        return shortcuts
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        cur = conn.cursor()
+        tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        for tbl in tables:
+            cols = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            sc_col = next((c for c in cols if "SHORTCUT" in c.upper()), None)
+            ph_col = next((c for c in cols if "PHRASE" in c.upper()), None)
+            if not sc_col or not ph_col:
+                continue
+            for sc, ph in cur.execute(f"SELECT {sc_col}, {ph_col} FROM {tbl}"):
+                if isinstance(sc, str) and isinstance(ph, str):
+                    sc_s, ph_s = sc.strip(), ph.strip()
+                    if sc_s and ph_s and "\t" not in sc_s and "\n" not in ph_s:
+                        shortcuts[sc_s] = ph_s
+    finally:
+        conn.close()
+    return shortcuts
+
+
 def extract_from_text_repl_db(path: Path) -> Set[str]:
     words: Set[str] = set()
     if not path.exists():
@@ -127,8 +151,9 @@ def resolve_backup_file(backup_dir: Path, file_id: str) -> Path | None:
     return None
 
 
-def extract_from_iphone_backup(backup_dir: Path) -> Set[str]:
+def extract_from_iphone_backup(backup_dir: Path) -> tuple[Set[str], dict[str, str]]:
     words: Set[str] = set()
+    shortcuts: dict[str, str] = {}
     manifest = backup_dir / "Manifest.db"
     if not manifest.exists():
         # If user passed parent folder containing <UDID>/Manifest.db, auto-descend
@@ -166,10 +191,11 @@ def extract_from_iphone_backup(backup_dir: Path) -> Set[str]:
             words |= extract_from_dynamic_text(blob)
         elif rel_path.endswith(".db") or rel_path.endswith(".sqlite"):
             words |= extract_from_text_repl_db(blob)
+            shortcuts.update(extract_shortcuts_from_db(blob))
         else:
             words |= extract_from_local_dict(blob)
         print(f"  + {domain}:{rel_path} -> +{len(words) - before} words")
-    return words
+    return words, shortcuts
 
 
 def main():
@@ -181,17 +207,22 @@ def main():
     ap.add_argument("--plist", type=Path, default=None)
     ap.add_argument("--words-txt", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=Path("personal_lexicon.tsv"))
+    ap.add_argument("--shortcuts-out", type=Path, default=Path("shortcuts.tsv"))
     args = ap.parse_args()
 
     vocab: Set[str] = set()
+    shortcuts: dict[str, str] = {}
     if args.iphone_backup:
-        vocab |= extract_from_iphone_backup(args.iphone_backup)
+        bw, bs = extract_from_iphone_backup(args.iphone_backup)
+        vocab |= bw
+        shortcuts.update(bs)
     if args.dynamic_text:
         vocab |= extract_from_dynamic_text(args.dynamic_text)
     if args.local_dict:
         vocab |= extract_from_local_dict(args.local_dict)
     if args.text_repl_db:
         vocab |= extract_from_text_repl_db(args.text_repl_db)
+        shortcuts.update(extract_shortcuts_from_db(args.text_repl_db))
     if args.plist:
         vocab |= extract_from_plist(args.plist)
     if args.words_txt and args.words_txt.exists():
@@ -208,6 +239,13 @@ def main():
             f.write(f"{w}\tiphone\n")
 
     print(f"[iphone-import] Exported {len(sorted_words)} personal words -> {args.out}")
+    if shortcuts:
+        args.shortcuts_out.parent.mkdir(parents=True, exist_ok=True)
+        with args.shortcuts_out.open("w", encoding="utf-8") as f:
+            f.write("# Monolith Keyboard personal text replacements (shortcut\\tphrase)\n")
+            for k in sorted(shortcuts.keys(), key=str.lower):
+                f.write(f"{k}\t{shortcuts[k]}\n")
+        print(f"[iphone-import] Exported {len(shortcuts)} shortcuts -> {args.shortcuts_out}")
     print("Push to Razr with:")
     print(f"  adb push {args.out} /sdcard/Download/personal_lexicon.tsv")
     print("  adb shell su -c 'cp /sdcard/Download/personal_lexicon.tsv /data/data/md.th0rgal.monolithkeyboard/files/personal_lexicon.tsv && chmod 600 /data/data/md.th0rgal.monolithkeyboard/files/personal_lexicon.tsv'")
