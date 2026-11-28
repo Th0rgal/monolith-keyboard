@@ -4,6 +4,11 @@ Extract personal vocabulary & text replacements from an iPhone / macOS iCloud ex
 into Monolith Keyboard's `personal_lexicon.tsv` format.
 
 Supported inputs (pass one or more):
+  --iphone-backup  Path to an unencrypted iOS backup dir (contains Manifest.db) created via
+                   `idevicebackup2 backup ./iphone-backup` (Linux/NixOS) or Finder/iTunes.
+                   Automatically extracts `dynamic-text.dat`, `TextReplacements.db`, and
+                   `UserDictionary.sqlite`.
+  --dynamic-text   Direct path to iOS `Library/Keyboard/dynamic-text.dat`
   --local-dict     Path to macOS/iOS LocalDictionary (~/Library/Spelling/LocalDictionary)
   --text-repl-db   Path to iOS/macOS TextReplacements.db (~/Library/KeyboardServices/TextReplacements.db)
   --plist          Path to GlobalPreferences / com.apple.HIToolbox / Keyboard plist
@@ -19,6 +24,12 @@ from pathlib import Path
 from typing import Set
 
 WORD_RE = re.compile(r"^[a-zA-ZÀ-ÖØ-öø-ÿœŒæÆ][a-zA-Z0-9À-ÖØ-öø-ÿœŒæÆ'\-]{1,31}$")
+# Matches UTF-8 letter/apostrophe runs inside Apple's binary dynamic-text.dat
+DYN_TOKEN_RE = re.compile(r"[a-zA-ZÀ-ÖØ-öø-ÿœŒæÆ][a-zA-Z0-9À-ÖØ-öø-ÿœŒæÆ'\-]{2,31}")
+DYN_NOISE = {
+    "DynamicDictionary", "Apple", "NSKeyedArchiver", "bplist00", "com", "apple",
+    "fr_FR", "en_US", "en_GB", "UTF", "NULL", "TRUE", "FALSE",
+}
 
 
 def extract_from_local_dict(path: Path) -> Set[str]:
@@ -32,6 +43,31 @@ def extract_from_local_dict(path: Path) -> Set[str]:
     return words
 
 
+def extract_from_dynamic_text(path: Path) -> Set[str]:
+    """Parse Apple's iOS `Library/Keyboard/dynamic-text.dat` (contains learned words as UTF-8/UTF-16 runs)."""
+    words: Set[str] = set()
+    if not path.exists():
+        return words
+    raw = path.read_bytes()
+
+    # Decode both UTF-8 and UTF-16LE slices (iOS versions use UTF-8 null-terminated entries, some tables UTF-16)
+    for text in (raw.decode("utf-8", errors="ignore"), raw.decode("utf-16-le", errors="ignore")):
+        for chunk in re.split(r"[\x00-\x1f\x7f]+", text):
+            chunk = chunk.strip()
+            if not chunk or len(chunk) > 40:
+                continue
+            for m in DYN_TOKEN_RE.findall(chunk):
+                if m in DYN_NOISE:
+                    continue
+                # Skip binary-looking all-caps gibberish or excessive digit mixes
+                digits = sum(c.isdigit() for c in m)
+                if digits > 2:
+                    continue
+                if WORD_RE.match(m):
+                    words.add(m)
+    return words
+
+
 def extract_from_text_repl_db(path: Path) -> Set[str]:
     words: Set[str] = set()
     if not path.exists():
@@ -42,7 +78,7 @@ def extract_from_text_repl_db(path: Path) -> Set[str]:
         tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
         for tbl in tables:
             cols = [r[1] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()]
-            target_cols = [c for c in cols if "PHRASE" in c.upper() or "SHORTCUT" in c.upper() or "WORD" in c.upper()]
+            target_cols = [c for c in cols if any(k in c.upper() for k in ("PHRASE", "SHORTCUT", "WORD", "TOKEN"))]
             if not target_cols:
                 continue
             for row in cur.execute(f"SELECT {', '.join(target_cols)} FROM {tbl}"):
@@ -80,8 +116,66 @@ def extract_from_plist(path: Path) -> Set[str]:
     return words
 
 
+def resolve_backup_file(backup_dir: Path, file_id: str) -> Path | None:
+    # Modern iOS backups store blobs under <backup_dir>/<first2>/<fileID>, older directly at <backup_dir>/<fileID>
+    p1 = backup_dir / file_id[:2] / file_id
+    if p1.exists():
+        return p1
+    p2 = backup_dir / file_id
+    if p2.exists():
+        return p2
+    return None
+
+
+def extract_from_iphone_backup(backup_dir: Path) -> Set[str]:
+    words: Set[str] = set()
+    manifest = backup_dir / "Manifest.db"
+    if not manifest.exists():
+        # If user passed parent folder containing <UDID>/Manifest.db, auto-descend
+        subs = [p for p in backup_dir.iterdir() if p.is_dir() and (p / "Manifest.db").exists()]
+        if len(subs) == 1:
+            backup_dir = subs[0]
+            manifest = backup_dir / "Manifest.db"
+        else:
+            raise FileNotFoundError(
+                f"Manifest.db not found in {backup_dir}. Ensure the backup is unencrypted and points to the UDID folder."
+            )
+
+    conn = sqlite3.connect(f"file:{manifest}?mode=ro", uri=True)
+    try:
+        cur = conn.cursor()
+        rows = cur.execute(
+            """
+            SELECT fileID, domain, relativePath FROM Files
+            WHERE relativePath LIKE '%Keyboard%dynamic-text.dat'
+               OR relativePath LIKE '%TextReplacements.db'
+               OR relativePath LIKE '%UserDictionary.sqlite'
+               OR relativePath LIKE '%LocalDictionary'
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    print(f"[iphone-import] Found {len(rows)} keyboard file(s) in {backup_dir.name}/Manifest.db")
+    for file_id, domain, rel_path in rows:
+        blob = resolve_backup_file(backup_dir, file_id)
+        if not blob:
+            continue
+        before = len(words)
+        if rel_path.endswith("dynamic-text.dat"):
+            words |= extract_from_dynamic_text(blob)
+        elif rel_path.endswith(".db") or rel_path.endswith(".sqlite"):
+            words |= extract_from_text_repl_db(blob)
+        else:
+            words |= extract_from_local_dict(blob)
+        print(f"  + {domain}:{rel_path} -> +{len(words) - before} words")
+    return words
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--iphone-backup", type=Path, default=None)
+    ap.add_argument("--dynamic-text", type=Path, default=None)
     ap.add_argument("--local-dict", type=Path, default=None)
     ap.add_argument("--text-repl-db", type=Path, default=None)
     ap.add_argument("--plist", type=Path, default=None)
@@ -90,6 +184,10 @@ def main():
     args = ap.parse_args()
 
     vocab: Set[str] = set()
+    if args.iphone_backup:
+        vocab |= extract_from_iphone_backup(args.iphone_backup)
+    if args.dynamic_text:
+        vocab |= extract_from_dynamic_text(args.dynamic_text)
     if args.local_dict:
         vocab |= extract_from_local_dict(args.local_dict)
     if args.text_repl_db:
