@@ -1,14 +1,15 @@
 # Monolith Keyboard
 
 Clavier Android QWERTY bilingue **FR / EN** conçu from scratch pour le **Motorola Razr 60 Ultra** (Android 15, `arm64-v8a`) :
-- **Zéro télémétrie tierce** : aucune permission `android.permission.INTERNET` dans le Manifest.
-- **Autocorrection bilingue subtile (style iOS)** : moteur natif C++17 (modèle spatial gaussien 2D par touche + lexique FR/EN/tech ~76k entrées + reranker Transformer bilingue local via `llama.cpp` GGUF), restauration douce des accents/apostrophes sur QWERTY (`agreable → agréable`, `cest → c'est`, `deja → déjà`), protection stricte des mots valides et termes tech, annulation instantanée au Backspace.
+- **Zéro télémétrie tierce** : aucune permission `android.permission.INTERNET` dans le Manifest (uniquement `VIBRATE`).
+- **Autocorrection bilingue subtile (style iOS)** : moteur natif C++17 (modèle spatial gaussien 2D par touche + lexique FR/EN/tech ~74k entrées filtré des bruits courts + reranker Transformer bilingue local **33.6M Llama Q8_0 GGUF** via `llama.cpp`, entraîné sur `dgx-spark` sur 200M tokens FR/EN), restauration douce des accents/apostrophes sur QWERTY (`agreable → agréable`, `cest → c'est`, `deja → déjà`), correction des fautes courtes à 2 lettres (`ui → qui`, `jr → je`), protection stricte des mots valides / acronymes (`UI`, `SSH`) / termes tech, annulation instantanée au Backspace.
+- **Correcteur orthographique système bilingue FR/EN offline** : `MonolithSpellCheckerService` (lexique seul, < 3 Mo de RAM, gère les élisions françaises `l'`, `d'`, `c'`, `qu'`) remplaçant le correcteur anglais-seul d'Android.
 - **Ergonomie Razr 60 Ultra** :
-  - Rendu custom `Canvas` sub-frame (multi-touch *rollover*, popups d'accents français en appui long, trackpad barre espace, swipe-gauche sur Backspace pour supprimer un mot).
+  - Rendu custom `Canvas` sub-frame avec icônes vectorielles nettes (**Shift** contour/plein/Caps Lock, **Backspace**, **Entrée** contextuel), multi-touch *rollover*, touche apostrophe `'` dédiée sur la 2ᵉ rangée à droite du `l` (au-dessus de Backspace, grille 10 colonnes alignée avec le modèle spatial 2D), popups d'accents en appui long (français en 1ʳᵉ position + portugais `ã õ á í ó ú ç` + pan-européens), trackpad barre espace (`FR · EN`), swipe-gauche sur Backspace pour supprimer un mot.
   - Double profil d'affichage : `Display #0` (écran interne `1224×2992`, proportions iOS) & `Display #1` (écran externe `1080×1272`, mode compact respectant la zone des caméras).
-  - Haptique Taptic-like via `VibrationEffect.Composition.PRIMITIVE_CLICK`.
-  - Parité Light (Alabaster) / Dark (Obsidian) + icône adaptative *Orb Monolith*.
-- **Collecte privée locale & boucle de calibration perso** : SQLite local (automatiquement coupé sur mots de passe, OTP, incognito, Bitwarden, Wallet et banques), export JSONL explicite pour recalibrer les hitboxes 2D et fine-tuner le Transformer sur Google Colab.
+  - Palette **Material You dynamique Light / Dark** alignée sur Gboard (Android 12–15), double-tap sur l'app compagnon pour masquer le clavier, synchronisation live des réglages.
+  - Haptique calibrée en amplitude (`VibrationEffect.createOneShot`, 6–22 ms, amplitude 32–255).
+- **Collecte privée locale & boucle de calibration perso** : SQLite local (automatiquement coupé sur mots de passe, OTP, incognito, Bitwarden, Wallet et banques), export JSONL explicite pour recalibrer les hitboxes 2D et fine-tuner le Transformer.
 
 ## Architecture
 
