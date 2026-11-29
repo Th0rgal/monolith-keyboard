@@ -24,7 +24,7 @@ SpatialModel::SpatialModel() {
 void SpatialModel::initDefaultQwerty() {
     // Standard 3-row QWERTY proportions matching iOS keyboard geometry:
     // Row 0 (10 keys): q w e r t y u i o p -> centers at (i + 0.5) / 10.0, y = 0.1667
-    // Row 1 ( 9 keys): a s d f g h j k l   -> inset 0.5 key, centers at (i + 1.0) / 10.0, y = 0.5000
+    // Row 1 (10 keys): a s d f g h j k l ' -> flush 10-col grid, centers at (i + 0.5) / 10.0, y = 0.5000
     // Row 2 ( 7 keys): z x c v b n m       -> inset 1.5 keys, centers at (i + 2.0) / 10.0, y = 0.8333
     const char* row0 = "qwertyuiop";
     const char* row1 = "asdfghjkl";
@@ -42,7 +42,7 @@ void SpatialModel::initDefaultQwerty() {
     }
     for (int i = 0; row1[i]; ++i) {
         int k = idx(row1[i]);
-        keys_[k].cx = (static_cast<float>(i) + 1.0f) / 10.0f;
+        keys_[k].cx = (static_cast<float>(i) + 0.5f) / 10.0f;
         keys_[k].cy = 3.0f / 6.0f;
         keys_[k].mx = 0.0f;
         keys_[k].my = 0.0f;

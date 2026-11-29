@@ -362,16 +362,16 @@ class QwertyKeyboardView(
             )
         }
 
-        // Bottom Row (Row 3): [123/ABC] [,] [   space   ] ['] [.] [return]
+        // Bottom Row (Row 3): [123/ABC] [,] [   space   ] [.] [return]
         val r3Top = row0Top + 3f * (keyH + gapY)
         val r3Bottom = r3Top + keyH
         val leftSwitchCode = if (layer == Layer.LETTERS) "SYM1" else "ABC"
         val leftSwitchLabel = if (layer == Layer.LETTERS) "123" else "ABC"
 
-        val wSwitch = unitW * 1.45f
-        val wPunct = unitW * 0.90f
-        val wEnter = unitW * 1.85f
-        val wSpace = usableW - (wSwitch + 3f * wPunct + wEnter + 5f * gapX)
+        val wSwitch = unitW * 1.50f
+        val wPunct = unitW * 1.00f
+        val wEnter = unitW * 2.00f
+        val wSpace = usableW - (wSwitch + 2f * wPunct + wEnter + 4f * gapX)
 
         var x = padX
         keys.add(KeyBox(leftSwitchCode, leftSwitchLabel, RectF(x, r3Top, x + wSwitch, r3Bottom), isFunctional = true))
@@ -380,8 +380,6 @@ class QwertyKeyboardView(
         x += wPunct + gapX
         keys.add(KeyBox("SPACE", statusBadge, RectF(x, r3Top, x + wSpace, r3Bottom), isFunctional = false))
         x += wSpace + gapX
-        keys.add(KeyBox("'", "'", RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
-        x += wPunct + gapX
         keys.add(KeyBox(".", ".", RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
         x += wPunct + gapX
         keys.add(
@@ -407,14 +405,15 @@ class QwertyKeyboardView(
             keys.add(KeyBox(r0[i].toString(), ch.toString(), RectF(left, row0Top, left + unitW, row0Top + keyH)))
         }
 
-        // Row 1 (9 keys, centered with 0.5 key inset like iOS)
+        // Row 1 (10 keys: a..l + apostrophe right of 'l', directly above Backspace)
         val r1Top = row0Top + keyH + gapY
-        val r1Inset = (usableW - (9f * unitW + 8f * gapX)) / 2f
         for (i in r1.indices) {
-            val left = padX + r1Inset + i * (unitW + gapX)
+            val left = padX + i * (unitW + gapX)
             val ch = if (upper) r1[i].uppercaseChar() else r1[i]
             keys.add(KeyBox(r1[i].toString(), ch.toString(), RectF(left, r1Top, left + unitW, r1Top + keyH)))
         }
+        val aposLeft = padX + 9 * (unitW + gapX)
+        keys.add(KeyBox("'", "'", RectF(aposLeft, r1Top, aposLeft + unitW, r1Top + keyH)))
 
         // Row 2: [Shift] + 7 letters + [Backspace]
         val r2Top = r1Top + keyH + gapY
