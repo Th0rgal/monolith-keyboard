@@ -362,16 +362,16 @@ class QwertyKeyboardView(
             )
         }
 
-        // Bottom Row (Row 3): [123/ABC] [,] [   space   ] [.] [return]
+        // Bottom Row (Row 3): [123/ABC] [,] [   space   ] ['] [.] [return]
         val r3Top = row0Top + 3f * (keyH + gapY)
         val r3Bottom = r3Top + keyH
         val leftSwitchCode = if (layer == Layer.LETTERS) "SYM1" else "ABC"
         val leftSwitchLabel = if (layer == Layer.LETTERS) "123" else "ABC"
 
-        val wSwitch = unitW * 1.55f
-        val wPunct = unitW * 1.05f
-        val wEnter = unitW * 2.15f
-        val wSpace = usableW - (wSwitch + wPunct + wPunct + wEnter + 4f * gapX)
+        val wSwitch = unitW * 1.45f
+        val wPunct = unitW * 0.90f
+        val wEnter = unitW * 1.85f
+        val wSpace = usableW - (wSwitch + 3f * wPunct + wEnter + 5f * gapX)
 
         var x = padX
         keys.add(KeyBox(leftSwitchCode, leftSwitchLabel, RectF(x, r3Top, x + wSwitch, r3Bottom), isFunctional = true))
@@ -380,6 +380,8 @@ class QwertyKeyboardView(
         x += wPunct + gapX
         keys.add(KeyBox("SPACE", statusBadge, RectF(x, r3Top, x + wSpace, r3Bottom), isFunctional = false))
         x += wSpace + gapX
+        keys.add(KeyBox("'", "'", RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
+        x += wPunct + gapX
         keys.add(KeyBox(".", ".", RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
         x += wPunct + gapX
         keys.add(
@@ -554,8 +556,8 @@ class QwertyKeyboardView(
                 }
             }
 
-            // Tiny corner accent dot indicator for letters with French accents (very subtle)
-            if (layer == Layer.LETTERS && k.code.length == 1 && ACCENTS_MAP.containsKey(k.code[0])) {
+            // Tiny corner accent dot indicator for primary accented letters (very subtle)
+            if (layer == Layer.LETTERS && k.code.length == 1 && k.code[0] in "eaoiucn") {
                 fillPaint.color = pal.hintText
                 fillPaint.alpha = 110
                 canvas.drawCircle(k.rect.right - dp(5f), k.rect.top + dp(5f), dp(1.3f), fillPaint)
@@ -776,7 +778,8 @@ class QwertyKeyboardView(
         accentPointerId = pointerId
         accentSelectedIndex = 0  // Most frequent French accent pre-selected (e.g. 'é', 'à', 'ç', 'ù', 'ô')
 
-        val itemW = dp(38f)
+        val maxPopupW = max(dp(120f), width - dp(16f))
+        val itemW = min(dp(38f), (maxPopupW - dp(8f)) / accentChoices.size)
         val itemH = dp(46f)
         val totalW = itemW * accentChoices.size + dp(8f)
         val left = (host.rect.centerX() - totalW / 2f).coerceIn(dp(4f), max(dp(4f), width - totalW - dp(4f)))
@@ -1071,7 +1074,7 @@ class QwertyKeyboardView(
                 val txt = key.code.removePrefix("SYM:")
                 listener.onDirectText(txt)
             }
-            key.code == "," || key.code == "." -> {
+            key.code == "," || key.code == "." || key.code == "'" -> {
                 listener.onDirectText(key.code)
             }
             key.code.length == 1 && key.code[0] in 'a'..'z' -> {
@@ -1090,19 +1093,26 @@ class QwertyKeyboardView(
     }
 
     companion object {
-        // Long-press accents ordered with French daily frequency first (iOS QWERTY-FR feel)
+        // Long-press accents: French daily frequency first (pre-selected), plus Portuguese,
+        // Spanish, German, Italian, Nordic & Central European diacritics.
         private val ACCENTS_MAP: Map<Char, List<String>> = mapOf(
-            'e' to listOf("é", "è", "ê", "ë", "€"),
-            'a' to listOf("à", "â", "ä", "æ", "á"),
-            'u' to listOf("ù", "û", "ü", "ú"),
-            'i' to listOf("î", "ï", "í", "ì"),
-            'o' to listOf("ô", "œ", "ö", "ò", "ó"),
+            'e' to listOf("é", "è", "ê", "ë", "ę", "ě", "ē", "€"),
+            'a' to listOf("à", "â", "ã", "á", "ä", "å", "æ", "ā"),
+            'o' to listOf("ô", "õ", "ó", "ò", "ö", "œ", "ø", "ō"),
+            'u' to listOf("ù", "û", "ú", "ü", "ū"),
+            'i' to listOf("î", "ï", "í", "ì", "ī", "į"),
             'c' to listOf("ç", "ć", "č"),
-            'n' to listOf("ñ", "ń"),
-            'y' to listOf("ÿ"),
-            's' to listOf("ß", "$"),
-            '.' to listOf("…", "?", "!", "'", "\""),
-            ',' to listOf("'", "«", "»", ";", ":")
+            'n' to listOf("ñ", "ń", "ň"),
+            'y' to listOf("ÿ", "ý"),
+            's' to listOf("ß", "ś", "š", "$"),
+            'z' to listOf("ž", "ź", "ż"),
+            'l' to listOf("ł"),
+            'r' to listOf("ř"),
+            'd' to listOf("đ", "ď"),
+            't' to listOf("ť", "þ"),
+            '.' to listOf("…", "?", "!", "¿", "¡", "\""),
+            ',' to listOf(";", ":", "«", "»", "-", "_"),
+            '\'' to listOf("’", "\"", "«", "»", "`")
         )
     }
 }
