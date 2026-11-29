@@ -72,41 +72,41 @@ class QwertyKeyboardView(
         val popupBorder: Int
     )
 
-    // Self-contained Warm Brown (#AB662F) Material You Light & Dark palettes (no system RRO dependency)
+    // Self-contained Subtle Warm Stone Light & Dark palettes (toned down from raw #AB662F, zero RRO dependency)
     private val darkPalette = Palette(
-        bg = 0xFF221A15.toInt(),
-        barBg = 0xFF221A15.toInt(),
-        barDivider = 0xFF3A2E26.toInt(),
-        keyBg = 0xFF3A2E26.toInt(),
-        keyPressed = 0xFF52443B.toInt(),
-        funcBg = 0xFF422B1B.toInt(),
-        funcPressed = 0xFF5B412F.toInt(),
+        bg = 0xFF1C1A18.toInt(),
+        barBg = 0xFF1C1A18.toInt(),
+        barDivider = 0xFF312D2A.toInt(),
+        keyBg = 0xFF312D2A.toInt(),
+        keyPressed = 0xFF47413D.toInt(),
+        funcBg = 0xFF362F2A.toInt(),
+        funcPressed = 0xFF4C433C.toInt(),
         keyShadow = 0x00000000,
-        keyText = 0xFFFEEEE4.toInt(),
-        funcText = 0xFFF0DFD6.toInt(),
-        hintText = 0xFFBAA89C.toInt(),
-        accent = 0xFFFFB783.toInt(),
-        accentText = 0xFF301400.toInt(),
-        popupBg = 0xFF5B412F.toInt(),
-        popupBorder = 0xFF6A5B52.toInt()
+        keyText = 0xFFF5F1EE.toInt(),
+        funcText = 0xFFE5DFDA.toInt(),
+        hintText = 0xFFA69E98.toInt(),
+        accent = 0xFFDFB99B.toInt(),
+        accentText = 0xFF261C14.toInt(),
+        popupBg = 0xFF463E38.toInt(),
+        popupBorder = 0xFF5E554F.toInt()
     )
 
     private val lightPalette = Palette(
-        bg = 0xFFFFEDE4.toInt(),
-        barBg = 0xFFFFEDE4.toInt(),
-        barDivider = 0xFFD6C3B7.toInt(),
+        bg = 0xFFF3EFEA.toInt(),
+        barBg = 0xFFF3EFEA.toInt(),
+        barDivider = 0xFFDBD4CC.toInt(),
         keyBg = 0xFFFFFFFF.toInt(),
-        keyPressed = 0xFFFFDCC5.toInt(),
-        funcBg = 0xFFFFDCC5.toInt(),
-        funcPressed = 0xFFE4BFA7.toInt(),
+        keyPressed = 0xFFE8DFD5.toInt(),
+        funcBg = 0xFFE6DDD4.toInt(),
+        funcPressed = 0xFFD6C9BC.toInt(),
         keyShadow = 0x18000000,
-        keyText = 0xFF221A15.toInt(),
-        funcText = 0xFF3A2E26.toInt(),
-        hintText = 0xFF6A5B52.toInt(),
-        accent = 0xFFFFB783.toInt(),
-        accentText = 0xFF301400.toInt(),
+        keyText = 0xFF1E1B18.toInt(),
+        funcText = 0xFF332E2A.toInt(),
+        hintText = 0xFF6B635C.toInt(),
+        accent = 0xFFDFB99B.toInt(),
+        accentText = 0xFF261C14.toInt(),
         popupBg = 0xFFFFFFFF.toInt(),
-        popupBorder = 0xFFD6C3B7.toInt()
+        popupBorder = 0xFFDBD4CC.toInt()
     )
 
     private var profile: DisplayProfile = DisplayProfile.forContext(context, null)

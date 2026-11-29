@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.MonolithKeyboard" parent="Theme.AppCompat.DayNight.NoActionBar">
-        <item name="android:windowBackground">#FFEDE4</item>
-        <item name="android:statusBarColor">#FFEDE4</item>
-        <item name="android:navigationBarColor">#FFEDE4</item>
+        <item name="android:windowBackground">#F3EFEA</item>
+        <item name="android:statusBarColor">#F3EFEA</item>
+        <item name="android:navigationBarColor">#F3EFEA</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
