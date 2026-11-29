@@ -72,40 +72,41 @@ class QwertyKeyboardView(
         val popupBorder: Int
     )
 
+    // Self-contained Warm Brown (#AB662F) Material You Light & Dark palettes (no system RRO dependency)
     private val darkPalette = Palette(
-        bg = 0xFF141416.toInt(),
-        barBg = 0xFF141416.toInt(),
-        barDivider = 0xFF26262A.toInt(),
-        keyBg = 0xFF343438.toInt(),
-        keyPressed = 0xFF525258.toInt(),
-        funcBg = 0xFF232327.toInt(),
-        funcPressed = 0xFF3A3A40.toInt(),
-        keyShadow = 0xFF0A0A0C.toInt(),
-        keyText = 0xFFF4F4F5.toInt(),
-        funcText = 0xFFD4D4D8.toInt(),
-        hintText = 0xFF8A8A94.toInt(),
-        accent = 0xFF199E70.toInt(),
-        accentText = 0xFFFFFFFF.toInt(),
-        popupBg = 0xFF2B2B30.toInt(),
-        popupBorder = 0xFF45454C.toInt()
+        bg = 0xFF221A15.toInt(),
+        barBg = 0xFF221A15.toInt(),
+        barDivider = 0xFF3A2E26.toInt(),
+        keyBg = 0xFF3A2E26.toInt(),
+        keyPressed = 0xFF52443B.toInt(),
+        funcBg = 0xFF422B1B.toInt(),
+        funcPressed = 0xFF5B412F.toInt(),
+        keyShadow = 0x00000000,
+        keyText = 0xFFFEEEE4.toInt(),
+        funcText = 0xFFF0DFD6.toInt(),
+        hintText = 0xFFBAA89C.toInt(),
+        accent = 0xFFFFB783.toInt(),
+        accentText = 0xFF301400.toInt(),
+        popupBg = 0xFF5B412F.toInt(),
+        popupBorder = 0xFF6A5B52.toInt()
     )
 
     private val lightPalette = Palette(
-        bg = 0xFFD5D8DE.toInt(),
-        barBg = 0xFFD5D8DE.toInt(),
-        barDivider = 0xFFBEC3CC.toInt(),
+        bg = 0xFFFFEDE4.toInt(),
+        barBg = 0xFFFFEDE4.toInt(),
+        barDivider = 0xFFD6C3B7.toInt(),
         keyBg = 0xFFFFFFFF.toInt(),
-        keyPressed = 0xFFE5E7EC.toInt(),
-        funcBg = 0xFFB5BAC4.toInt(),
-        funcPressed = 0xFF9EA5B2.toInt(),
-        keyShadow = 0xFF8C919C.toInt(),
-        keyText = 0xFF111318.toInt(),
-        funcText = 0xFF1E222B.toInt(),
-        hintText = 0xFF6B7280.toInt(),
-        accent = 0xFF10855B.toInt(),
-        accentText = 0xFFFFFFFF.toInt(),
+        keyPressed = 0xFFFFDCC5.toInt(),
+        funcBg = 0xFFFFDCC5.toInt(),
+        funcPressed = 0xFFE4BFA7.toInt(),
+        keyShadow = 0x18000000,
+        keyText = 0xFF221A15.toInt(),
+        funcText = 0xFF3A2E26.toInt(),
+        hintText = 0xFF6A5B52.toInt(),
+        accent = 0xFFFFB783.toInt(),
+        accentText = 0xFF301400.toInt(),
         popupBg = 0xFFFFFFFF.toInt(),
-        popupBorder = 0xFFCBD0D8.toInt()
+        popupBorder = 0xFFD6C3B7.toInt()
     )
 
     private var profile: DisplayProfile = DisplayProfile.forContext(context, null)
@@ -210,50 +211,7 @@ class QwertyKeyboardView(
     private fun currentPalette(): Palette {
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-
-        // Exact Gboard Material You Dynamic Light & Dark palette on Android 12–15 (API 31+)
-        return try {
-            fun sysColor(resId: Int): Int = resources.getColor(resId, context.theme)
-            if (night) {
-                Palette(
-                    bg = sysColor(android.R.color.system_neutral1_900),
-                    barBg = sysColor(android.R.color.system_neutral1_900),
-                    barDivider = sysColor(android.R.color.system_neutral2_800),
-                    keyBg = sysColor(android.R.color.system_neutral2_800),
-                    keyPressed = sysColor(android.R.color.system_neutral2_700),
-                    funcBg = sysColor(android.R.color.system_accent2_800),
-                    funcPressed = sysColor(android.R.color.system_accent2_700),
-                    keyShadow = 0x00000000,
-                    keyText = sysColor(android.R.color.system_neutral1_50),
-                    funcText = sysColor(android.R.color.system_neutral1_100),
-                    hintText = sysColor(android.R.color.system_neutral2_300),
-                    accent = sysColor(android.R.color.system_accent1_200),
-                    accentText = sysColor(android.R.color.system_accent1_900),
-                    popupBg = sysColor(android.R.color.system_accent2_700),
-                    popupBorder = sysColor(android.R.color.system_neutral2_600)
-                )
-            } else {
-                Palette(
-                    bg = sysColor(android.R.color.system_neutral2_50),
-                    barBg = sysColor(android.R.color.system_neutral2_50),
-                    barDivider = sysColor(android.R.color.system_neutral2_200),
-                    keyBg = 0xFFFFFFFF.toInt(),
-                    keyPressed = sysColor(android.R.color.system_accent2_100),
-                    funcBg = sysColor(android.R.color.system_accent2_100),
-                    funcPressed = sysColor(android.R.color.system_accent2_200),
-                    keyShadow = 0x18000000,
-                    keyText = sysColor(android.R.color.system_neutral1_900),
-                    funcText = sysColor(android.R.color.system_neutral1_800),
-                    hintText = sysColor(android.R.color.system_neutral2_600),
-                    accent = sysColor(android.R.color.system_accent1_200),
-                    accentText = sysColor(android.R.color.system_accent1_900),
-                    popupBg = 0xFFFFFFFF.toInt(),
-                    popupBorder = sysColor(android.R.color.system_neutral2_200)
-                )
-            }
-        } catch (_: Exception) {
-            if (night) darkPalette else lightPalette
-        }
+        return if (night) darkPalette else lightPalette
     }
 
     fun updateProfile(newProfile: DisplayProfile, bottomInset: Int = bottomInsetPx) {

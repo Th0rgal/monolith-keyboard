@@ -63,26 +63,16 @@ class MainActivity : AppCompatActivity() {
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        fun sysColor(resId: Int, fallback: Int): Int = try {
-            resources.getColor(resId, theme)
-        } catch (_: Exception) {
-            fallback
-        }
 
-        val bg = if (isDark) sysColor(android.R.color.system_neutral1_900, 0xFF1B1B1F.toInt())
-        else sysColor(android.R.color.system_neutral2_50, 0xFFF3F6FA.toInt())
-        val cardBg = if (isDark) sysColor(android.R.color.system_neutral2_800, 0xFF282A2F.toInt())
-        else 0xFFFFFFFF.toInt()
-        val border = if (isDark) sysColor(android.R.color.system_neutral2_700, 0xFF3A3D45.toInt())
-        else sysColor(android.R.color.system_neutral2_200, 0xFFDCE2EB.toInt())
-        val fg = if (isDark) sysColor(android.R.color.system_neutral1_50, 0xFFF2F2F7.toInt())
-        else sysColor(android.R.color.system_neutral1_900, 0xFF1A1C1E.toInt())
-        val muted = if (isDark) sysColor(android.R.color.system_neutral2_300, 0xFFAAB0BC.toInt())
-        else sysColor(android.R.color.system_neutral2_600, 0xFF5F6672.toInt())
-        val accent = sysColor(android.R.color.system_accent1_200, 0xFFA8C7FA.toInt())
-        val accentText = sysColor(android.R.color.system_accent1_900, 0xFF062E6F.toInt())
-        val btnSecBg = if (isDark) sysColor(android.R.color.system_accent2_800, 0xFF353A44.toInt())
-        else sysColor(android.R.color.system_accent2_100, 0xFFE3EAF4.toInt())
+        // Self-contained Warm Brown (#AB662F) Light & Dark palette (no system RRO dependency)
+        val bg = if (isDark) 0xFF221A15.toInt() else 0xFFFFEDE4.toInt()
+        val cardBg = if (isDark) 0xFF3A2E26.toInt() else 0xFFFFFFFF.toInt()
+        val border = if (isDark) 0xFF52443B.toInt() else 0xFFD6C3B7.toInt()
+        val fg = if (isDark) 0xFFFEEEE4.toInt() else 0xFF221A15.toInt()
+        val muted = if (isDark) 0xFFBAA89C.toInt() else 0xFF6A5B52.toInt()
+        val accent = 0xFFFFB783.toInt()
+        val accentText = 0xFF301400.toInt()
+        val btnSecBg = if (isDark) 0xFF422B1B.toInt() else 0xFFFFDCC5.toInt()
 
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
