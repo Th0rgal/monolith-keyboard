@@ -109,8 +109,10 @@ class QwertyKeyboardView(
     )
 
     private var profile: DisplayProfile = DisplayProfile.forContext(context, null)
+    private var inputMode: InputFieldPolicy.InputMode = InputFieldPolicy.InputMode.TEXT
+    private var showSuggestionBar: Boolean = true
     private var layer: Layer = Layer.LETTERS
-    private var shiftState: ShiftState = ShiftState.OFF
+    private var shiftState: ShiftState = ShiftState.ONCE
     private var enterLabel: String = "return"
     private var suggestions: List<String> = emptyList()
     private var highlightCenterSuggestion: Boolean = false
@@ -295,10 +297,35 @@ class QwertyKeyboardView(
         showKeyPreview = enabled
     }
 
+    fun setInputMode(mode: InputFieldPolicy.InputMode, showBar: Boolean) {
+        val barChanged = (showSuggestionBar != showBar)
+        val modeChanged = (inputMode != mode)
+        inputMode = mode
+        showSuggestionBar = showBar
+        if (modeChanged || layer != Layer.LETTERS) {
+            layer = Layer.LETTERS
+        }
+        if (barChanged) {
+            requestLayout()
+        }
+        if (width > 0) {
+            rebuildKeys(width)
+            invalidate()
+        }
+    }
+
+    private fun isNumericPad(): Boolean =
+        inputMode == InputFieldPolicy.InputMode.NUMBER ||
+            inputMode == InputFieldPolicy.InputMode.DATETIME ||
+            inputMode == InputFieldPolicy.InputMode.PHONE
+
+    private fun activeBarHeightPx(): Float =
+        if (showSuggestionBar) dp(profile.suggestionBarHeightDp) else 0f
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val totalHeight = (
-            dp(profile.suggestionBarHeightDp) +
+            activeBarHeightPx() +
                 dp(profile.topPaddingDp) +
                 4f * dp(profile.keyHeightDp) +
                 3f * dp(profile.rowGapDp) +
@@ -318,10 +345,12 @@ class QwertyKeyboardView(
         suggestionRects.clear()
         if (viewWidth <= 0) return
 
-        val barH = dp(profile.suggestionBarHeightDp)
-        val slotW = viewWidth / 3f
-        for (i in 0 until 3) {
-            suggestionRects.add(RectF(i * slotW, 0f, (i + 1) * slotW, barH))
+        val barH = activeBarHeightPx()
+        if (showSuggestionBar) {
+            val slotW = viewWidth / 3f
+            for (i in 0 until 3) {
+                suggestionRects.add(RectF(i * slotW, 0f, (i + 1) * slotW, barH))
+            }
         }
 
         val padX = dp(profile.horizontalPaddingDp)
@@ -330,6 +359,12 @@ class QwertyKeyboardView(
         val keyH = dp(profile.keyHeightDp)
         val usableW = viewWidth - 2f * padX
         val row0Top = barH + dp(profile.topPaddingDp)
+
+        if (isNumericPad()) {
+            letterGridRect.set(padX, row0Top, viewWidth - padX, row0Top + 4f * keyH + 3f * gapY)
+            buildNumericPad(padX, row0Top, usableW, keyH, gapX, gapY)
+            return
+        }
 
         val unitW = (usableW - 9f * gapX) / 10f
         letterGridRect.set(padX, row0Top, viewWidth - padX, row0Top + 3f * keyH + 2f * gapY)
@@ -362,11 +397,16 @@ class QwertyKeyboardView(
             )
         }
 
-        // Bottom Row (Row 3): [123/ABC] [,] [   space   ] [.] [return]
+        // Bottom Row (Row 3): [123/ABC] [, or / or @] [   space   ] [.] [return]
         val r3Top = row0Top + 3f * (keyH + gapY)
         val r3Bottom = r3Top + keyH
         val leftSwitchCode = if (layer == Layer.LETTERS) "SYM1" else "ABC"
         val leftSwitchLabel = if (layer == Layer.LETTERS) "123" else "ABC"
+        val leftPunct = when (inputMode) {
+            InputFieldPolicy.InputMode.URL -> "/"
+            InputFieldPolicy.InputMode.EMAIL -> "@"
+            else -> ","
+        }
 
         val wSwitch = unitW * 1.50f
         val wPunct = unitW * 1.00f
@@ -376,7 +416,7 @@ class QwertyKeyboardView(
         var x = padX
         keys.add(KeyBox(leftSwitchCode, leftSwitchLabel, RectF(x, r3Top, x + wSwitch, r3Bottom), isFunctional = true))
         x += wSwitch + gapX
-        keys.add(KeyBox(",", ",", RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
+        keys.add(KeyBox(leftPunct, leftPunct, RectF(x, r3Top, x + wPunct, r3Bottom), isFunctional = true))
         x += wPunct + gapX
         keys.add(KeyBox("SPACE", statusBadge, RectF(x, r3Top, x + wSpace, r3Bottom), isFunctional = false))
         x += wSpace + gapX
@@ -388,6 +428,53 @@ class QwertyKeyboardView(
                 isFunctional = true, isPrimaryAccent = true
             )
         )
+    }
+
+    private fun buildNumericPad(
+        padX: Float, row0Top: Float, usableW: Float, keyH: Float, gapX: Float, gapY: Float
+    ) {
+        val colGap = gapX * 1.35f
+        val colW = (usableW - 3f * colGap) / 4f
+
+        val rows: List<List<Triple<String, String, Boolean>>> = when (inputMode) {
+            InputFieldPolicy.InputMode.PHONE -> listOf(
+                listOf(Triple("SYM:1", "1", false), Triple("SYM:2", "2", false), Triple("SYM:3", "3", false), Triple("SYM:-", "-", true)),
+                listOf(Triple("SYM:4", "4", false), Triple("SYM:5", "5", false), Triple("SYM:6", "6", false), Triple("SYM:+", "+", true)),
+                listOf(Triple("SYM:7", "7", false), Triple("SYM:8", "8", false), Triple("SYM:9", "9", false), Triple("BACKSPACE", "⌫", true)),
+                listOf(Triple("SYM:*", "*", true), Triple("SYM:0", "0", false), Triple("SYM:#", "#", true), Triple("ENTER", enterLabel, true))
+            )
+            InputFieldPolicy.InputMode.DATETIME -> listOf(
+                listOf(Triple("SYM:1", "1", false), Triple("SYM:2", "2", false), Triple("SYM:3", "3", false), Triple("SYM:/", "/", true)),
+                listOf(Triple("SYM:4", "4", false), Triple("SYM:5", "5", false), Triple("SYM:6", "6", false), Triple("SYM::", ":", true)),
+                listOf(Triple("SYM:7", "7", false), Triple("SYM:8", "8", false), Triple("SYM:9", "9", false), Triple("BACKSPACE", "⌫", true)),
+                listOf(Triple("SYM:-", "-", true), Triple("SYM:0", "0", false), Triple("SYM:.", ".", true), Triple("ENTER", enterLabel, true))
+            )
+            else -> listOf(
+                listOf(Triple("SYM:1", "1", false), Triple("SYM:2", "2", false), Triple("SYM:3", "3", false), Triple("SYM:-", "-", true)),
+                listOf(Triple("SYM:4", "4", false), Triple("SYM:5", "5", false), Triple("SYM:6", "6", false), Triple("SYM:,", ",", true)),
+                listOf(Triple("SYM:7", "7", false), Triple("SYM:8", "8", false), Triple("SYM:9", "9", false), Triple("BACKSPACE", "⌫", true)),
+                listOf(Triple("SYM:.", ".", true), Triple("SYM:0", "0", false), Triple("SPACE", "␣", true), Triple("ENTER", enterLabel, true))
+            )
+        }
+
+        for (r in rows.indices) {
+            val top = row0Top + r * (keyH + gapY)
+            val bottom = top + keyH
+            for (c in 0 until 4) {
+                val (code, label, isFunc) = rows[r][c]
+                val left = padX + c * (colW + colGap)
+                val right = if (c == 3) padX + usableW else left + colW
+                keys.add(
+                    KeyBox(
+                        code = code,
+                        label = label,
+                        rect = RectF(left, top, right, bottom),
+                        isFunctional = isFunc,
+                        isPrimaryAccent = (code == "ENTER")
+                    )
+                )
+            }
+        }
     }
 
     private fun buildLetterRows(
@@ -490,8 +577,10 @@ class QwertyKeyboardView(
         fillPaint.color = pal.bg
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
 
-        // Subtle suggestion bar
-        drawSuggestionBar(canvas, pal)
+        // Subtle suggestion bar (hidden on numeric/phone/password/url/email modes)
+        if (showSuggestionBar) {
+            drawSuggestionBar(canvas, pal)
+        }
 
         // Keys
         keyTextPaint.textSize = sp(profile.keyTextSizeSp)
@@ -542,21 +631,21 @@ class QwertyKeyboardView(
                         else -> pal.keyText
                     }
                     if (k.code == "SPACE") {
-                        paint.textSize = sp(if (trackpadActive) 12.5f else 12f)
+                        paint.textSize = sp(if (isNumericPad()) 18f else if (trackpadActive) 12.5f else 12f)
                     } else if (k.isFunctional) {
-                        paint.textSize = sp(profile.funcTextSizeSp)
+                        paint.textSize = sp(if (isNumericPad()) profile.funcTextSizeSp * 1.12f else profile.funcTextSizeSp)
                     } else {
-                        paint.textSize = sp(profile.keyTextSizeSp)
+                        paint.textSize = sp(if (isNumericPad()) profile.keyTextSizeSp * 1.15f else profile.keyTextSizeSp)
                     }
 
-                    val label = if (k.code == "SPACE" && trackpadActive) "◀   cursor   ▶" else k.label
+                    val label = if (k.code == "SPACE" && trackpadActive && !isNumericPad()) "◀   cursor   ▶" else k.label
                     val baseline = k.rect.centerY() - (paint.descent() + paint.ascent()) / 2f
                     canvas.drawText(label, k.rect.centerX(), baseline, paint)
                 }
             }
 
             // Tiny corner accent dot indicator for primary accented letters (very subtle)
-            if (layer == Layer.LETTERS && k.code.length == 1 && k.code[0] in "eaoiucn") {
+            if (!isNumericPad() && layer == Layer.LETTERS && k.code.length == 1 && k.code[0] in "eaoiucn") {
                 fillPaint.color = pal.hintText
                 fillPaint.alpha = 110
                 canvas.drawCircle(k.rect.right - dp(5f), k.rect.top + dp(5f), dp(1.3f), fillPaint)
@@ -565,7 +654,7 @@ class QwertyKeyboardView(
         }
 
         // Floating key preview bubble on single letter tap (when accent popup is not active)
-        if (showKeyPreview && accentHostKey == null && !profile.isCoverScreen) {
+        if (showKeyPreview && accentHostKey == null && !profile.isCoverScreen && !isNumericPad()) {
             for (k in pressedKeys) {
                 if (!k.isFunctional && k.code != "SPACE") {
                     drawKeyPreview(canvas, k, pal)
@@ -753,7 +842,8 @@ class QwertyKeyboardView(
         strokePaint.color = pal.popupBorder
         canvas.drawRoundRect(accentPopupRect, rad, rad, strokePaint)
 
-        keyTextPaint.textSize = sp(profile.keyTextSizeSp * 0.96f)
+        val hasMultiChar = accentChoices.any { it.length > 1 }
+        keyTextPaint.textSize = if (hasMultiChar) sp(14f) else sp(profile.keyTextSizeSp * 0.96f)
         for (i in accentChoices.indices) {
             val itemRect = accentItemRects[i]
             val selected = (i == accentSelectedIndex)
@@ -768,17 +858,35 @@ class QwertyKeyboardView(
         }
     }
 
+    private fun resolveLongPressChoices(host: KeyBox): List<String>? {
+        if (host.code == "." && (inputMode == InputFieldPolicy.InputMode.URL || inputMode == InputFieldPolicy.InputMode.EMAIL)) {
+            return DOMAIN_TLDS
+        }
+        if (inputMode == InputFieldPolicy.InputMode.PHONE) {
+            return when (host.code) {
+                "SYM:0" -> listOf("+")
+                "SYM:*" -> listOf("(", ")", ",", ";")
+                else -> null
+            }
+        }
+        if (host.code.length == 1) {
+            return ACCENTS_MAP[host.code[0]]
+        }
+        return null
+    }
+
     private fun openAccentPopup(host: KeyBox, pointerId: Int) {
-        val base = host.code.firstOrNull() ?: return
-        val rawAccents = ACCENTS_MAP[base] ?: return
-        val upper = shiftState != ShiftState.OFF
+        val rawAccents = resolveLongPressChoices(host) ?: return
+        val upper = shiftState != ShiftState.OFF && host.code.length == 1 && host.code[0] in 'a'..'z'
         accentChoices = if (upper) rawAccents.map { it.uppercase() } else rawAccents
         accentHostKey = host
         accentPointerId = pointerId
-        accentSelectedIndex = 0  // Most frequent French accent pre-selected (e.g. 'é', 'à', 'ç', 'ù', 'ô')
+        accentSelectedIndex = 0  // Most frequent French accent (or .com for URL/Email) pre-selected
 
+        val isWideChip = accentChoices.any { it.length > 1 }
         val maxPopupW = max(dp(120f), width - dp(16f))
-        val itemW = min(dp(38f), (maxPopupW - dp(8f)) / accentChoices.size)
+        val preferredItemW = if (isWideChip) dp(52f) else dp(38f)
+        val itemW = min(preferredItemW, (maxPopupW - dp(8f)) / accentChoices.size)
         val itemH = dp(46f)
         val totalW = itemW * accentChoices.size + dp(8f)
         val left = (host.rect.centerX() - totalW / 2f).coerceIn(dp(4f), max(dp(4f), width - totalW - dp(4f)))
@@ -808,7 +916,7 @@ class QwertyKeyboardView(
             if (k.rect.contains(x, y)) return k
         }
         // Forgiving nearest-key lookup inside keyboard area (prevents dead gaps between keys!)
-        if (y < dp(profile.suggestionBarHeightDp)) return null
+        if (y < activeBarHeightPx()) return null
         var best: KeyBox? = null
         var bestDist = Float.MAX_VALUE
         for (k in keys) {
@@ -835,7 +943,7 @@ class QwertyKeyboardView(
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 // Suggestion bar tap?
-                if (y < dp(profile.suggestionBarHeightDp) && action == MotionEvent.ACTION_DOWN) {
+                if (showSuggestionBar && y < activeBarHeightPx() && action == MotionEvent.ACTION_DOWN) {
                     for (i in suggestionRects.indices) {
                         if (suggestionRects[i].contains(x, y) && i < suggestions.size) {
                             haptics.trigger(HapticFeedback.Kind.LETTER)
@@ -873,17 +981,19 @@ class QwertyKeyboardView(
                     }
                     "SPACE" -> {
                         haptics.trigger(HapticFeedback.Kind.SPACE_OR_ENTER)
-                        val r = Runnable {
-                            if (activePointers[pid]?.code == "SPACE") {
-                                trackpadActive = true
-                                trackpadPointerId = pid
-                                trackpadLastX = x
-                                haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
-                                invalidate()
+                        if (!isNumericPad()) {
+                            val r = Runnable {
+                                if (activePointers[pid]?.code == "SPACE") {
+                                    trackpadActive = true
+                                    trackpadPointerId = pid
+                                    trackpadLastX = x
+                                    haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
+                                    invalidate()
+                                }
                             }
+                            pendingLongPress = r
+                            handler.postDelayed(r, 220L)
                         }
-                        pendingLongPress = r
-                        handler.postDelayed(r, 220L)
                     }
                     "SHIFT" -> {
                         haptics.trigger(HapticFeedback.Kind.LETTER)
@@ -913,8 +1023,8 @@ class QwertyKeyboardView(
                             pendingLongPress = r
                             handler.postDelayed(r, 240L)
                         }
-                        // Schedule long-press accent popup for letters/punctuation that have accents
-                        if (key.code.length == 1 && ACCENTS_MAP.containsKey(key.code[0])) {
+                        // Schedule long-press accent / domain / phone popup
+                        if (resolveLongPressChoices(key) != null) {
                             val r = Runnable {
                                 if (activePointers[pid] == key) {
                                     openAccentPopup(key, pid)
@@ -1073,7 +1183,7 @@ class QwertyKeyboardView(
                 val txt = key.code.removePrefix("SYM:")
                 listener.onDirectText(txt)
             }
-            key.code == "," || key.code == "." || key.code == "'" -> {
+            key.code == "," || key.code == "." || key.code == "'" || key.code == "/" || key.code == "@" -> {
                 listener.onDirectText(key.code)
             }
             key.code.length == 1 && key.code[0] in 'a'..'z' -> {
@@ -1092,6 +1202,8 @@ class QwertyKeyboardView(
     }
 
     companion object {
+        private val DOMAIN_TLDS: List<String> = listOf(".com", ".fr", ".md", ".io", ".dev", ".org", ".net")
+
         // Long-press accents: French daily frequency first (pre-selected), plus Portuguese,
         // Spanish, German, Italian, Nordic & Central European diacritics.
         private val ACCENTS_MAP: Map<Char, List<String>> = mapOf(

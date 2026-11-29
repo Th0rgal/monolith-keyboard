@@ -42,6 +42,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private var currentDisplayId: Int = 0
+    private var currentInputMode: InputFieldPolicy.InputMode = InputFieldPolicy.InputMode.TEXT
     private var loggingAllowed: Boolean = false
     private var appCategory: String = "other"
     private var autocorrectEnabled: Boolean = true
@@ -110,22 +111,50 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        configureForEditorInfo(attribute)
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        configureForEditorInfo(info)
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int,
+        newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (composing.isNotEmpty() && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
+            currentInputConnection?.finishComposingText()
+            clearComposingState()
+        }
+        if (composing.isEmpty()) {
+            updateAutoCapitalization()
+        }
+    }
+
+    private fun configureForEditorInfo(attribute: EditorInfo?) {
+        currentInputMode = InputFieldPolicy.resolveInputMode(attribute)
         applyPreferences()
         clearComposingState()
         pendingUndo = null
 
         loggingAllowed = PrivacyGuard.isSafeToLog(attribute) && prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
         appCategory = PrivacyGuard.categorizePackage(attribute?.packageName)
-        autocorrectEnabled = !PrivacyGuard.isPasswordField(attribute) && prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
+        autocorrectEnabled = InputFieldPolicy.supportsAutocorrect(currentInputMode, attribute) &&
+            prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
 
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
+        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
         keyboardView?.let { kv ->
             kv.updateProfile(profile)
+            kv.setInputMode(currentInputMode, showBar = showBar)
             kv.setEnterLabel(enterLabelFor(attribute))
             updateSpacebarBadge()
-            updateAutoCapitalization(attribute)
-            if (autocorrectEnabled) {
+            updateAutoCapitalization(attribute, resetCapsLock = true)
+            if (showBar) {
                 val ctx = getContextBeforeCursor()
                 val next = engine.predictNextWords(ctx, 3)
                 kv.setSuggestions(next, highlightCenter = false)
@@ -157,7 +186,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         haptics.strength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.45f)
         telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
         doubleSpacePeriodEnabled = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
-        autocorrectEnabled = !PrivacyGuard.isPasswordField(currentInputEditorInfo) &&
+        autocorrectEnabled = InputFieldPolicy.supportsAutocorrect(currentInputMode, currentInputEditorInfo) &&
             prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
         engine.setSubtletyPreset(prefs.getInt(KEY_SUBTLETY_PRESET, 1))
         keyboardView?.setShowKeyPreview(prefs.getBoolean(KEY_KEY_PREVIEW, true))
@@ -191,16 +220,32 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         return ic.getTextBeforeCursor(160, 0)?.toString().orEmpty()
     }
 
-    private fun updateAutoCapitalization(info: EditorInfo? = currentInputEditorInfo) {
+    private fun updateAutoCapitalization(
+        info: EditorInfo? = currentInputEditorInfo,
+        resetCapsLock: Boolean = false
+    ) {
         val kv = keyboardView ?: return
-        if (kv.getShiftState() == QwertyKeyboardView.ShiftState.CAPS_LOCK) return
-        if (!prefs.getBoolean(KEY_AUTO_CAP, true) || PrivacyGuard.isPasswordField(info)) {
+        if (!resetCapsLock && kv.getShiftState() == QwertyKeyboardView.ShiftState.CAPS_LOCK) return
+
+        val mode = InputFieldPolicy.resolveInputMode(info)
+        val autoCapPref = prefs.getBoolean(KEY_AUTO_CAP, true)
+        if (!autoCapPref || !InputFieldPolicy.supportsAutoCap(mode, info)) {
             kv.setShiftState(QwertyKeyboardView.ShiftState.OFF)
             return
         }
-        val ic = currentInputConnection ?: return
-        val caps = ic.getCursorCapsMode(info?.inputType ?: 0)
-        kv.setShiftState(if (caps != 0) QwertyKeyboardView.ShiftState.ONCE else QwertyKeyboardView.ShiftState.OFF)
+
+        val ic = currentInputConnection
+        val capsFlags = InputFieldPolicy.effectiveCapsFlags(mode, info)
+        val cursorCaps = if (ic != null && capsFlags != 0) ic.getCursorCapsMode(capsFlags) else 0
+        val before = ic?.getTextBeforeCursor(6, 0)?.toString().orEmpty()
+        val nextState = InputFieldPolicy.resolveShiftState(
+            mode = mode,
+            inputType = info?.inputType ?: 0,
+            autoCapEnabled = autoCapPref,
+            textBeforeCursor = before,
+            cursorCapsModeFromIc = cursorCaps
+        )
+        kv.setShiftState(nextState)
     }
 
     private fun clearComposingState() {
