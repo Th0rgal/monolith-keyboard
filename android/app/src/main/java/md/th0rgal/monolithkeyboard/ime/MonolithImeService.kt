@@ -4,6 +4,8 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.UnderlineSpan
@@ -37,6 +39,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var keyboardView: QwertyKeyboardView? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        mainHandler.post { applyPreferences() }
+    }
 
     private var currentDisplayId: Int = 0
     private var loggingAllowed: Boolean = false
@@ -67,14 +73,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         haptics = HapticFeedback(this)
         telemetry = TypingTelemetryDb(this)
         engine = NativeEngine()
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
         applyPreferences()
 
         scope.launch {
             engine.initializeAssets(applicationContext)
+            mainHandler.post { updateSpacebarBadge() }
         }
     }
 
     override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         saveCalibrationAsync()
         scope.cancel()
         engine.destroy()
@@ -117,7 +126,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         keyboardView?.let { kv ->
             kv.updateProfile(profile)
             kv.setEnterLabel(enterLabelFor(attribute))
-            kv.setStatusBadge(if (engine.modelLoaded) "FR · EN · LM" else "FR · EN")
+            updateSpacebarBadge()
             updateAutoCapitalization(attribute)
             if (autocorrectEnabled) {
                 val ctx = getContextBeforeCursor()
@@ -151,8 +160,21 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         haptics.strength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.45f)
         telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
         doubleSpacePeriodEnabled = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
+        autocorrectEnabled = !PrivacyGuard.isPasswordField(currentInputEditorInfo) &&
+            prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
         engine.setSubtletyPreset(prefs.getInt(KEY_SUBTLETY_PRESET, 1))
         keyboardView?.setShowKeyPreview(prefs.getBoolean(KEY_KEY_PREVIEW, true))
+        updateSpacebarBadge()
+    }
+
+    private fun updateSpacebarBadge() {
+        val presetLabel = when (prefs.getInt(KEY_SUBTLETY_PRESET, 1)) {
+            0 -> "Subtil"
+            2 -> "Actif"
+            else -> if (engine.modelLoaded) "LM" else "FR·EN"
+        }
+        val badge = if (engine.modelLoaded) "FR · EN · $presetLabel" else "FR · EN"
+        keyboardView?.setStatusBadge(badge)
     }
 
     private fun currentDisplay() = try {

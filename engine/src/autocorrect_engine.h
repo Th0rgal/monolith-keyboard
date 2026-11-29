@@ -22,28 +22,36 @@ struct SubtletyConfig {
     float lm_weight = 1.05f;
     float max_oov_spatial_penalty_ed1 = -4.6f;
     float max_oov_spatial_penalty_ed2 = -6.5f;
+    bool allow_ed2_autocorrect = true;
+    bool allow_valid_word_override = true;
     int lm_budget_ms = 22;
 
     static SubtletyConfig forPreset(SubtletyPreset preset) {
         SubtletyConfig c;
         switch (preset) {
             case SubtletyPreset::ULTRA_SUBTLE:
-                c.valid_word_min_lm_gap = 6.5f;
-                c.accent_restore_min_margin = 0.65f;
-                c.max_oov_spatial_penalty_ed1 = -3.6f;
-                c.max_oov_spatial_penalty_ed2 = -5.2f;
+                c.valid_word_min_lm_gap = 99.0f;
+                c.accent_restore_min_margin = 0.75f;
+                c.max_oov_spatial_penalty_ed1 = -2.4f;
+                c.max_oov_spatial_penalty_ed2 = -2.0f;
+                c.allow_ed2_autocorrect = false;
+                c.allow_valid_word_override = false;
                 break;
             case SubtletyPreset::BALANCED_IOS:
                 c.valid_word_min_lm_gap = 4.2f;
                 c.accent_restore_min_margin = 0.45f;
                 c.max_oov_spatial_penalty_ed1 = -4.6f;
                 c.max_oov_spatial_penalty_ed2 = -6.5f;
+                c.allow_ed2_autocorrect = true;
+                c.allow_valid_word_override = true;
                 break;
             case SubtletyPreset::HELPFUL:
-                c.valid_word_min_lm_gap = 2.9f;
-                c.accent_restore_min_margin = 0.30f;
-                c.max_oov_spatial_penalty_ed1 = -5.4f;
-                c.max_oov_spatial_penalty_ed2 = -7.5f;
+                c.valid_word_min_lm_gap = 2.6f;
+                c.accent_restore_min_margin = 0.25f;
+                c.max_oov_spatial_penalty_ed1 = -6.2f;
+                c.max_oov_spatial_penalty_ed2 = -8.2f;
+                c.allow_ed2_autocorrect = true;
+                c.allow_valid_word_override = true;
                 break;
         }
         return c;

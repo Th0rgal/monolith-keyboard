@@ -194,7 +194,50 @@ class QwertyKeyboardView(
     private fun currentPalette(): Palette {
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        return if (night) darkPalette else lightPalette
+
+        // Exact Gboard Material You Dynamic Light & Dark palette on Android 12–15 (API 31+)
+        return try {
+            fun sysColor(resId: Int): Int = resources.getColor(resId, context.theme)
+            if (night) {
+                Palette(
+                    bg = sysColor(android.R.color.system_neutral1_900),
+                    barBg = sysColor(android.R.color.system_neutral1_900),
+                    barDivider = sysColor(android.R.color.system_neutral2_800),
+                    keyBg = sysColor(android.R.color.system_neutral2_800),
+                    keyPressed = sysColor(android.R.color.system_neutral2_700),
+                    funcBg = sysColor(android.R.color.system_accent2_800),
+                    funcPressed = sysColor(android.R.color.system_accent2_700),
+                    keyShadow = 0x00000000,
+                    keyText = sysColor(android.R.color.system_neutral1_50),
+                    funcText = sysColor(android.R.color.system_neutral1_100),
+                    hintText = sysColor(android.R.color.system_neutral2_300),
+                    accent = sysColor(android.R.color.system_accent1_200),
+                    accentText = sysColor(android.R.color.system_accent1_900),
+                    popupBg = sysColor(android.R.color.system_accent2_700),
+                    popupBorder = sysColor(android.R.color.system_neutral2_600)
+                )
+            } else {
+                Palette(
+                    bg = sysColor(android.R.color.system_neutral2_50),
+                    barBg = sysColor(android.R.color.system_neutral2_50),
+                    barDivider = sysColor(android.R.color.system_neutral2_200),
+                    keyBg = 0xFFFFFFFF.toInt(),
+                    keyPressed = sysColor(android.R.color.system_accent2_100),
+                    funcBg = sysColor(android.R.color.system_accent2_100),
+                    funcPressed = sysColor(android.R.color.system_accent2_200),
+                    keyShadow = 0x18000000,
+                    keyText = sysColor(android.R.color.system_neutral1_900),
+                    funcText = sysColor(android.R.color.system_neutral1_800),
+                    hintText = sysColor(android.R.color.system_neutral2_600),
+                    accent = sysColor(android.R.color.system_accent1_200),
+                    accentText = sysColor(android.R.color.system_accent1_900),
+                    popupBg = 0xFFFFFFFF.toInt(),
+                    popupBorder = sysColor(android.R.color.system_neutral2_200)
+                )
+            }
+        } catch (_: Exception) {
+            if (night) darkPalette else lightPalette
+        }
     }
 
     fun updateProfile(newProfile: DisplayProfile, bottomInset: Int = bottomInsetPx) {
@@ -443,10 +486,17 @@ class QwertyKeyboardView(
 
         for (k in keys) {
             val isPressed = k in pressedKeys
-            // Subtle bottom shadow (iOS tactile keycap depth)
-            fillPaint.color = pal.keyShadow
-            val shadowRect = RectF(k.rect.left, k.rect.top + dp(1.2f), k.rect.right, k.rect.bottom + dp(1.2f))
-            canvas.drawRoundRect(shadowRect, r, r, fillPaint)
+            val keyRad = if (k.code == "ENTER" || k.code == "SYM1" || k.code == "ABC") {
+                k.rect.height() / 2f  // Pill-shaped Gboard action/Enter/123 keys
+            } else {
+                r
+            }
+            // Subtle shadow only on Light theme (Gboard Material You flat style on Dark)
+            if (pal.keyShadow != 0) {
+                fillPaint.color = pal.keyShadow
+                val shadowRect = RectF(k.rect.left, k.rect.top + dp(1.0f), k.rect.right, k.rect.bottom + dp(1.0f))
+                canvas.drawRoundRect(shadowRect, keyRad, keyRad, fillPaint)
+            }
 
             // Keycap fill
             fillPaint.color = when {
@@ -455,7 +505,7 @@ class QwertyKeyboardView(
                 k.isFunctional -> if (isPressed) pal.funcPressed else pal.funcBg
                 else -> if (isPressed) pal.keyPressed else pal.keyBg
             }
-            canvas.drawRoundRect(k.rect, r, r, fillPaint)
+            canvas.drawRoundRect(k.rect, keyRad, keyRad, fillPaint)
 
             // Label
             val paint = if (k.isFunctional || k.code == "SPACE") funcTextPaint else keyTextPaint

@@ -2,11 +2,14 @@ package md.th0rgal.monolithkeyboard.ui
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.Settings
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -17,36 +20,75 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import md.th0rgal.monolithkeyboard.ime.HapticFeedback
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 import java.io.File
 
 /**
  * Companion Settings, Live Scratchpad, Subtlety Controls & Private Telemetry Inspector.
- * Designed in Thomas's Obsidian/Alabaster monochrome aesthetic with strict Light/Dark parity.
+ * - Matches Android 15 Material You Dynamic Light & Dark palette (same as Gboard)
+ * - Double-tap anywhere outside the scratchpad EditText hides the keyboard immediately
+ * - Live haptic preview on slider & real-time SharedPreferences sync with MonolithImeService
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var telemetry: TypingTelemetryDb
+    private lateinit var previewHaptics: HapticFeedback
     private lateinit var statsView: TextView
     private lateinit var modelStatusView: TextView
     private lateinit var recentView: TextView
+    private lateinit var scratchpad: EditText
+    private lateinit var doubleTapDetector: GestureDetector
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         telemetry = TypingTelemetryDb(this)
+        previewHaptics = HapticFeedback(this)
         val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
+
+        doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                // Allow normal double-tap word selection inside the scratchpad itself;
+                // double-tapping anywhere else on the app hides the keyboard cleanly!
+                val r = Rect()
+                scratchpad.getGlobalVisibleRect(r)
+                if (!r.contains(e.rawX.toInt(), e.rawY.toInt())) {
+                    hideKeyboard()
+                    return true
+                }
+                return false
+            }
+        })
 
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        val bg = if (isDark) 0xFF141414.toInt() else 0xFFF5F6F8.toInt()
-        val cardBg = if (isDark) 0xFF1C1C1F.toInt() else 0xFFFFFFFF.toInt()
-        val border = if (isDark) 0xFF2B2B30.toInt() else 0xFFDCE0E6.toInt()
-        val fg = if (isDark) 0xFFF4F4F5.toInt() else 0xFF111318.toInt()
-        val muted = if (isDark) 0xFF9A9AA4.toInt() else 0xFF6B7280.toInt()
-        val accent = if (isDark) 0xFF199E70.toInt() else 0xFF10855B.toInt()
+        fun sysColor(resId: Int, fallback: Int): Int = try {
+            resources.getColor(resId, theme)
+        } catch (_: Exception) {
+            fallback
+        }
+
+        val bg = if (isDark) sysColor(android.R.color.system_neutral1_900, 0xFF1B1B1F.toInt())
+        else sysColor(android.R.color.system_neutral2_50, 0xFFF3F6FA.toInt())
+        val cardBg = if (isDark) sysColor(android.R.color.system_neutral2_800, 0xFF282A2F.toInt())
+        else 0xFFFFFFFF.toInt()
+        val border = if (isDark) sysColor(android.R.color.system_neutral2_700, 0xFF3A3D45.toInt())
+        else sysColor(android.R.color.system_neutral2_200, 0xFFDCE2EB.toInt())
+        val fg = if (isDark) sysColor(android.R.color.system_neutral1_50, 0xFFF2F2F7.toInt())
+        else sysColor(android.R.color.system_neutral1_900, 0xFF1A1C1E.toInt())
+        val muted = if (isDark) sysColor(android.R.color.system_neutral2_300, 0xFFAAB0BC.toInt())
+        else sysColor(android.R.color.system_neutral2_600, 0xFF5F6672.toInt())
+        val accent = sysColor(android.R.color.system_accent1_200, 0xFFA8C7FA.toInt())
+        val accentText = sysColor(android.R.color.system_accent1_900, 0xFF062E6F.toInt())
+        val btnSecBg = if (isDark) sysColor(android.R.color.system_accent2_800, 0xFF353A44.toInt())
+        else sysColor(android.R.color.system_accent2_100, 0xFFE3EAF4.toInt())
+
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
+
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
 
         val root = ScrollView(this).apply { setBackgroundColor(bg) }
         val col = LinearLayout(this).apply {
@@ -60,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(px(16), px(14), px(16), px(14))
             background = GradientDrawable().apply {
                 setColor(cardBg)
-                cornerRadius = 14f * dp
+                cornerRadius = 16f * dp
                 setStroke(px(1), border)
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -73,10 +115,10 @@ class MainActivity : AppCompatActivity() {
             Button(this).apply {
                 text = label
                 isAllCaps = false
-                setTextColor(if (primary) 0xFFFFFFFF.toInt() else fg)
+                setTextColor(if (primary) accentText else fg)
                 background = GradientDrawable().apply {
-                    setColor(if (primary) accent else if (isDark) 0xFF28282D.toInt() else 0xFFEAECEF.toInt())
-                    cornerRadius = 10f * dp
+                    setColor(if (primary) accent else btnSecBg)
+                    cornerRadius = 12f * dp
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -93,10 +135,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(fg)
         })
         col.addView(TextView(this).apply {
-            text = "QWERTY bilingue FR / EN · Razr 60 Ultra · 100 % offline"
-            textSize = 13f
+            text = "QWERTY bilingue FR / EN · Razr 60 Ultra · 100 % offline\nDouble-tape n'importe où sur l'app pour cacher le clavier"
+            textSize = 12.5f
             setTextColor(muted)
-            setPadding(0, px(2), 0, px(16))
+            setPadding(0, px(3), 0, px(14))
         })
 
         // Setup card
@@ -124,7 +166,7 @@ class MainActivity : AppCompatActivity() {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(fg)
             })
-            addView(EditText(this@MainActivity).apply {
+            scratchpad = EditText(this@MainActivity).apply {
                 hint = "Ex: cest deja beaucoup plus agreable, I dont think we need google..."
                 setHintTextColor(muted)
                 setTextColor(fg)
@@ -133,14 +175,15 @@ class MainActivity : AppCompatActivity() {
                 setPadding(px(12), px(10), px(12), px(10))
                 background = GradientDrawable().apply {
                     setColor(bg)
-                    cornerRadius = 10f * dp
+                    cornerRadius = 12f * dp
                     setStroke(px(1), border)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = px(10) }
-            })
+            }
+            addView(scratchpad)
         })
 
         // Subtlety preset card
@@ -152,6 +195,16 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(fg)
             })
             val presetNames = listOf("Ultra-Subtil", "iOS Équilibré", "Actif")
+            val presetDescs = listOf(
+                "Accents/apostrophes + fautes évidentes uniquement. Ne touche jamais un mot valide.",
+                "Style iOS : corrige accents + fautes FR/EN nettes, protège les mots valides et le franglais.",
+                "Plus proactif : corrige des fautes plus larges et désambiguïse davantage par le contexte LM."
+            )
+            val descView = TextView(this@MainActivity).apply {
+                textSize = 12.5f
+                setTextColor(muted)
+                setPadding(0, px(8), 0, 0)
+            }
             val presetRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, px(10), 0, px(2))
@@ -160,12 +213,13 @@ class MainActivity : AppCompatActivity() {
             fun stylePresetButtons(selected: Int) {
                 for (i in buttons.indices) {
                     val active = (i == selected)
-                    buttons[i].setTextColor(if (active) 0xFFFFFFFF.toInt() else fg)
+                    buttons[i].setTextColor(if (active) accentText else fg)
                     buttons[i].background = GradientDrawable().apply {
-                        setColor(if (active) accent else if (isDark) 0xFF28282D.toInt() else 0xFFEAECEF.toInt())
-                        cornerRadius = 8f * dp
+                        setColor(if (active) accent else btnSecBg)
+                        cornerRadius = 10f * dp
                     }
                 }
+                descView.text = presetDescs.getOrElse(selected) { presetDescs[1] }
             }
             val currentPreset = prefs.getInt(MonolithImeService.KEY_SUBTLETY_PRESET, 1)
             for (i in presetNames.indices) {
@@ -179,6 +233,9 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener {
                         prefs.edit().putInt(MonolithImeService.KEY_SUBTLETY_PRESET, i).apply()
                         stylePresetButtons(i)
+                        previewHaptics.enabled = prefs.getBoolean(MonolithImeService.KEY_HAPTIC_ENABLED, true)
+                        previewHaptics.strength = prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f)
+                        previewHaptics.trigger(HapticFeedback.Kind.LETTER)
                     }
                 }
                 buttons.add(b)
@@ -186,9 +243,10 @@ class MainActivity : AppCompatActivity() {
             }
             stylePresetButtons(currentPreset)
             addView(presetRow)
+            addView(descView)
         })
 
-        // Settings toggles
+        // Settings toggles & live haptic slider
         col.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
                 text = "Frappe & Haptique"
@@ -222,25 +280,33 @@ class MainActivity : AppCompatActivity() {
             addToggle("Majuscule automatique", MonolithImeService.KEY_AUTO_CAP, true)
             addToggle("Double-espace = point", MonolithImeService.KEY_DOUBLE_SPACE_PERIOD, true)
             addToggle("Aperçu flottant des touches", MonolithImeService.KEY_KEY_PREVIEW, true)
-            addToggle("Haptique Taptic (PRIMITIVE_CLICK)", MonolithImeService.KEY_HAPTIC_ENABLED, true)
+            addToggle("Retour haptique", MonolithImeService.KEY_HAPTIC_ENABLED, true)
 
-            addView(TextView(this@MainActivity).apply {
-                text = "Intensité haptique"
+            val initPct = (prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f) * 100).toInt()
+            val hapticLabel = TextView(this@MainActivity).apply {
+                text = "Intensité haptique : $initPct %"
                 textSize = 13f
                 setTextColor(muted)
-                setPadding(0, px(8), 0, px(2))
-            })
+                setPadding(0, px(10), 0, px(4))
+            }
+            addView(hapticLabel)
             addView(SeekBar(this@MainActivity).apply {
                 max = 100
-                progress = (prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f) * 100).toInt()
+                progress = initPct
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                         if (fromUser) {
+                            hapticLabel.text = "Intensité haptique : $p %"
                             prefs.edit().putFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, p / 100f).apply()
                         }
                     }
                     override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                    override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(sb: SeekBar?) {
+                        val p = sb?.progress ?: return
+                        previewHaptics.enabled = true
+                        previewHaptics.strength = p / 100f
+                        previewHaptics.trigger(HapticFeedback.Kind.LETTER)
+                    }
                 })
             })
         })
@@ -314,6 +380,18 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         refreshStats()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        doubleTapDetector.onTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        val token = currentFocus?.windowToken ?: window.decorView.windowToken
+        imm.hideSoftInputFromWindow(token, 0)
+        scratchpad.clearFocus()
     }
 
     override fun onResume() {

@@ -66,19 +66,19 @@ data class DisplayProfile(
                     suggestionTextSizeSp = 14f
                 )
                 else -> DisplayProfile(
-                    // Razr 60 Ultra inner screen (Display #0): crisp iOS proportions
+                    // Razr 60 Ultra inner screen (Display #0): Gboard Material You rounded proportions
                     displayId = 0,
                     isCoverScreen = false,
                     suggestionBarHeightDp = 38f,
                     keyHeightDp = 46.5f,
-                    rowGapDp = 9.5f,
-                    keyGapDp = 5.5f,
-                    horizontalPaddingDp = 3.5f,
-                    topPaddingDp = 7f,
+                    rowGapDp = 8.5f,
+                    keyGapDp = 5.0f,
+                    horizontalPaddingDp = 4.0f,
+                    topPaddingDp = 6f,
                     bottomPaddingDp = 14f,
-                    cornerRadiusDp = 6.0f,
-                    keyTextSizeSp = 22.5f,
-                    funcTextSizeSp = 15.5f,
+                    cornerRadiusDp = 8.0f,
+                    keyTextSizeSp = 22.0f,
+                    funcTextSizeSp = 15.0f,
                     suggestionTextSizeSp = 15.0f
                 )
             }

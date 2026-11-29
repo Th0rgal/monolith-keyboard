@@ -301,6 +301,9 @@ CommitDecision AutocorrectEngine::decideOnCommit(
 
     // Case 2: Raw is ALREADY a valid dictionary word (in FR, EN, or personal/tech)!
     if (raw_is_exact) {
+        if (!cfg_.allow_valid_word_override) {
+            return dec;
+        }
         if (raw_flags & (kLangPersonal | kLangTech)) {
             return dec;
         }
@@ -327,7 +330,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     if (raw_typed.size() >= 3) {
         bool plausible_spatial =
             (best.edit_distance == 1 && best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1) ||
-            (best.edit_distance == 2 && raw_typed.size() >= 5 && best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2);
+            (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && raw_typed.size() >= 5 &&
+             best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2);
         float min_freq = (best.edit_distance == 1) ? -14.8f : -12.5f;
         bool common_enough = (best.unigram_logp > min_freq) || ((best.flags & kLangPersonal) != 0);
         if (plausible_spatial && common_enough) {
