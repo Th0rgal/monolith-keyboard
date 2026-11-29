@@ -6,9 +6,6 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.UnderlineSpan
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -168,13 +165,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun updateSpacebarBadge() {
-        val presetLabel = when (prefs.getInt(KEY_SUBTLETY_PRESET, 1)) {
-            0 -> "Subtil"
-            2 -> "Actif"
-            else -> if (engine.modelLoaded) "LM" else "FR·EN"
-        }
-        val badge = if (engine.modelLoaded) "FR · EN · $presetLabel" else "FR · EN"
-        keyboardView?.setStatusBadge(badge)
+        keyboardView?.setStatusBadge("FR · EN")
     }
 
     private fun currentDisplay() = try {
@@ -332,11 +323,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val dec = engine.decideOnCommit(currentDisplayId, raw, touches, contextBefore)
 
         if (dec.wasAutocorrected && dec.commitText != raw) {
-            // Subtle iOS-style brief underline on auto-corrected word + instant Backspace undo
-            val span = SpannableString(dec.commitText)
-            span.setSpan(UnderlineSpan(), 0, dec.commitText.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            ic.commitText(span, 1)
-            ic.commitText(trailingDelim, 1)
+            // Commit clean plain text (no stuck underlines); revert via instant Backspace or left suggestion chip
+            ic.commitText(dec.commitText + trailingDelim, 1)
 
             pendingUndo = UndoState(
                 rawWord = raw,

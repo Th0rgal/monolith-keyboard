@@ -214,10 +214,22 @@ def build_lexicon(out_path: Path, cache_dir: Path, personal_path: Path | None, m
     total_mass = sum(c for _, c in final_entries.values()) + 1.0
 
     records = []
+    dropped_short_noise = 0
     for word, (flags, count) in final_entries.items():
         folded = fold_ascii(word)
         log_freq = math.log((count + 1.0) / total_mass)
+        # Filter out OpenSubtitles short-token typo noise (e.g. "ui", "jr", "lr", "ti")
+        # while preserving all real common 2-3 letter words and personal/tech entries
+        is_protected = (flags & (FLAG_PERSONAL | FLAG_TECH)) != 0
+        if not is_protected:
+            if len(folded) == 2 and log_freq < -10.2:
+                dropped_short_noise += 1
+                continue
+            if len(folded) == 3 and log_freq < -12.0:
+                dropped_short_noise += 1
+                continue
         records.append((folded, word, flags, log_freq))
+    print(f"[lexicon] Filtered {dropped_short_noise:,} short subtitle noise tokens", flush=True)
 
     # Sort by folded_ascii ascending, then highest frequency first
     records.sort(key=lambda r: (r[0], -r[3]))

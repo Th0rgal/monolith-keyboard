@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
@@ -165,6 +166,19 @@ class QwertyKeyboardView(
         style = Paint.Style.STROKE
         strokeWidth = 1.2f * density
     }
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.85f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL_AND_STROKE
+        strokeWidth = 0.8f * density
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val iconPath = Path()
     private val keyTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -507,25 +521,38 @@ class QwertyKeyboardView(
             }
             canvas.drawRoundRect(k.rect, keyRad, keyRad, fillPaint)
 
-            // Label
-            val paint = if (k.isFunctional || k.code == "SPACE") funcTextPaint else keyTextPaint
-            paint.color = when {
-                k.isPrimaryAccent && (k.code == "ENTER" || k.code == "SHIFT") -> pal.accentText
-                k.code == "SPACE" -> pal.hintText
-                k.isFunctional -> pal.funcText
-                else -> pal.keyText
-            }
-            if (k.code == "SPACE") {
-                paint.textSize = sp(if (trackpadActive) 12.5f else 12f)
-            } else if (k.isFunctional) {
-                paint.textSize = sp(profile.funcTextSizeSp)
-            } else {
-                paint.textSize = sp(profile.keyTextSizeSp)
-            }
+            // Label or crisp native Canvas vector icon
+            when (k.code) {
+                "SHIFT" -> {
+                    val iconColor = if (k.isPrimaryAccent) pal.accentText else pal.funcText
+                    drawShiftIcon(canvas, k.rect, iconColor, shiftState)
+                }
+                "BACKSPACE" -> {
+                    drawBackspaceIcon(canvas, k.rect, pal.funcText)
+                }
+                "ENTER" -> {
+                    drawEnterIcon(canvas, k.rect, pal.accentText, enterLabel)
+                }
+                else -> {
+                    val paint = if (k.isFunctional || k.code == "SPACE") funcTextPaint else keyTextPaint
+                    paint.color = when {
+                        k.code == "SPACE" -> pal.hintText
+                        k.isFunctional -> pal.funcText
+                        else -> pal.keyText
+                    }
+                    if (k.code == "SPACE") {
+                        paint.textSize = sp(if (trackpadActive) 12.5f else 12f)
+                    } else if (k.isFunctional) {
+                        paint.textSize = sp(profile.funcTextSizeSp)
+                    } else {
+                        paint.textSize = sp(profile.keyTextSizeSp)
+                    }
 
-            val label = if (k.code == "SPACE" && trackpadActive) "◀   cursor   ▶" else k.label
-            val baseline = k.rect.centerY() - (paint.descent() + paint.ascent()) / 2f
-            canvas.drawText(label, k.rect.centerX(), baseline, paint)
+                    val label = if (k.code == "SPACE" && trackpadActive) "◀   cursor   ▶" else k.label
+                    val baseline = k.rect.centerY() - (paint.descent() + paint.ascent()) / 2f
+                    canvas.drawText(label, k.rect.centerX(), baseline, paint)
+                }
+            }
 
             // Tiny corner accent dot indicator for letters with French accents (very subtle)
             if (layer == Layer.LETTERS && k.code.length == 1 && ACCENTS_MAP.containsKey(k.code[0])) {
@@ -548,6 +575,126 @@ class QwertyKeyboardView(
         // Long-press accent popup pill (iOS style)
         if (accentHostKey != null && accentChoices.isNotEmpty()) {
             drawAccentPopup(canvas, pal)
+        }
+    }
+
+    private fun drawShiftIcon(canvas: Canvas, rect: RectF, color: Int, state: ShiftState) {
+        val cx = rect.centerX()
+        val cy = rect.centerY() - if (state == ShiftState.CAPS_LOCK) dp(1.5f) else 0f
+        val s = min(rect.width(), rect.height()) * 0.21f
+
+        iconPath.reset()
+        iconPath.moveTo(cx, cy - s * 1.02f)
+        iconPath.lineTo(cx - s * 1.02f, cy + s * 0.08f)
+        iconPath.lineTo(cx - s * 0.44f, cy + s * 0.08f)
+        iconPath.lineTo(cx - s * 0.44f, cy + s * 0.86f)
+        iconPath.lineTo(cx + s * 0.44f, cy + s * 0.86f)
+        iconPath.lineTo(cx + s * 0.44f, cy + s * 0.08f)
+        iconPath.lineTo(cx + s * 1.02f, cy + s * 0.08f)
+        iconPath.close()
+
+        if (state == ShiftState.OFF) {
+            iconStrokePaint.color = color
+            iconStrokePaint.strokeWidth = dp(1.85f)
+            canvas.drawPath(iconPath, iconStrokePaint)
+        } else {
+            iconFillPaint.color = color
+            canvas.drawPath(iconPath, iconFillPaint)
+            if (state == ShiftState.CAPS_LOCK) {
+                val barY = cy + s * 1.24f
+                iconStrokePaint.color = color
+                iconStrokePaint.strokeWidth = dp(2.1f)
+                canvas.drawLine(cx - s * 0.56f, barY, cx + s * 0.56f, barY, iconStrokePaint)
+            }
+        }
+    }
+
+    private fun drawBackspaceIcon(canvas: Canvas, rect: RectF, color: Int) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val s = min(rect.width(), rect.height()) * 0.20f
+        val w = s * 1.22f
+        val h = s * 0.80f
+
+        iconPath.reset()
+        iconPath.moveTo(cx - w, cy)
+        iconPath.lineTo(cx - w * 0.38f, cy - h)
+        iconPath.lineTo(cx + w, cy - h)
+        iconPath.lineTo(cx + w, cy + h)
+        iconPath.lineTo(cx - w * 0.38f, cy + h)
+        iconPath.close()
+
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = dp(1.75f)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        // Crisp '×' centered in the right body of the key
+        val xCx = cx + w * 0.24f
+        val xr = h * 0.40f
+        canvas.drawLine(xCx - xr, cy - xr, xCx + xr, cy + xr, iconStrokePaint)
+        canvas.drawLine(xCx - xr, cy + xr, xCx + xr, cy - xr, iconStrokePaint)
+    }
+
+    private fun drawEnterIcon(canvas: Canvas, rect: RectF, color: Int, actionLabel: String) {
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        val s = min(rect.width(), rect.height()) * 0.20f
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = dp(2.0f)
+
+        when (actionLabel) {
+            "search" -> {
+                val r = s * 0.68f
+                val ox = cx - s * 0.18f
+                val oy = cy - s * 0.18f
+                canvas.drawCircle(ox, oy, r, iconStrokePaint)
+                canvas.drawLine(ox + r * 0.72f, oy + r * 0.72f, ox + r * 1.48f, oy + r * 1.48f, iconStrokePaint)
+            }
+            "done" -> {
+                iconPath.reset()
+                iconPath.moveTo(cx - s * 0.85f, cy + s * 0.05f)
+                iconPath.lineTo(cx - s * 0.22f, cy + s * 0.68f)
+                iconPath.lineTo(cx + s * 0.92f, cy - s * 0.58f)
+                canvas.drawPath(iconPath, iconStrokePaint)
+            }
+            "send" -> {
+                iconPath.reset()
+                iconPath.moveTo(cx - s * 0.92f, cy - s * 0.78f)
+                iconPath.lineTo(cx + s * 0.98f, cy)
+                iconPath.lineTo(cx - s * 0.92f, cy + s * 0.78f)
+                iconPath.lineTo(cx - s * 0.52f, cy)
+                iconPath.close()
+                iconFillPaint.color = color
+                canvas.drawPath(iconPath, iconFillPaint)
+            }
+            "next", "go" -> {
+                val left = cx - s * 0.85f
+                val right = cx + s * 0.85f
+                canvas.drawLine(left, cy, right, cy, iconStrokePaint)
+                iconPath.reset()
+                iconPath.moveTo(right - s * 0.55f, cy - s * 0.55f)
+                iconPath.lineTo(right, cy)
+                iconPath.lineTo(right - s * 0.55f, cy + s * 0.55f)
+                canvas.drawPath(iconPath, iconStrokePaint)
+            }
+            else -> {
+                // Classic bent return arrow ↵
+                val right = cx + s * 0.88f
+                val left = cx - s * 0.86f
+                val top = cy - s * 0.55f
+                val midY = cy + s * 0.22f
+                iconPath.reset()
+                iconPath.moveTo(right, top)
+                iconPath.lineTo(right, midY)
+                iconPath.lineTo(left, midY)
+                canvas.drawPath(iconPath, iconStrokePaint)
+
+                iconPath.reset()
+                iconPath.moveTo(left + s * 0.50f, midY - s * 0.48f)
+                iconPath.lineTo(left, midY)
+                iconPath.lineTo(left + s * 0.50f, midY + s * 0.48f)
+                canvas.drawPath(iconPath, iconStrokePaint)
+            }
         }
     }
 

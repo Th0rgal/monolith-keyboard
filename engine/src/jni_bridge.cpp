@@ -183,6 +183,14 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeRecordReverted(
     eng->recordRevertedCorrection(jstrToStd(env, raw), jstrToStd(env, rejected));
 }
 
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeIsValidWord(
+    JNIEnv* env, jobject, jlong ptr, jstring word) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->isValidWord(jstrToStd(env, word)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeAddPersonalWord(
     JNIEnv* env, jobject, jlong ptr, jstring word) {

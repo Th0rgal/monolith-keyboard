@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<spell-checker xmlns:android="http://schemas.android.com/apk/res/android"
+    android:label="@string/ime_name"
+    android:settingsActivity="md.th0rgal.monolithkeyboard.ui.MainActivity">
+    <subtype
+        android:label="@string/subtype_bilingual_qwerty"
+        android:subtypeLocale="en_US" />
+    <subtype
+        android:label="@string/subtype_bilingual_qwerty"
+        android:subtypeLocale="fr_FR" />
+</spell-checker>

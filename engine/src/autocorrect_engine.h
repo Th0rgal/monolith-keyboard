@@ -109,6 +109,8 @@ public:
     void recordRevertedCorrection(const std::string& raw_typed, const std::string& rejected_correction);
     void addPersonalWord(const std::string& word);
 
+    bool isValidWord(const std::string& word) const { return lexicon_.isExactWord(word); }
+
     float frAffinity() const { return fr_affinity_; }
 
 private:

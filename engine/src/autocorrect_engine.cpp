@@ -326,8 +326,16 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    // Case 3: Genuine OOV typo
-    if (raw_typed.size() >= 3) {
+    // Case 3: Genuine OOV typo (including clear 2-letter typos like "ui" -> "oui"/"un", "jr" -> "je")
+    if (raw_typed.size() == 2) {
+        bool tight_spatial = (best.edit_distance == 1 && best.spatial_logp > -4.2f);
+        bool very_common = (best.unigram_logp > -8.2f);
+        if (tight_spatial && very_common) {
+            dec.commit_text = best_cased;
+            dec.was_autocorrected = true;
+            dec.confidence = std::clamp(0.84f + 0.05f * best.spatial_logp, 0.55f, 0.94f);
+        }
+    } else if (raw_typed.size() >= 3) {
         bool plausible_spatial =
             (best.edit_distance == 1 && best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1) ||
             (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && raw_typed.size() >= 5 &&

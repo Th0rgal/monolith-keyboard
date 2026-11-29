@@ -93,6 +93,18 @@ int main(int argc, char** argv) {
         auto d5 = eng.decideOnCommit(0, "clavir", {}, "le nouveau ");
         check(d5.was_autocorrected && d5.commit_text == "clavier",
               "FR omission fix: clavir -> " + d5.commit_text);
+
+        // User's exact real-world test sentence: "Ok ceci est ui"
+        check(eng.isValidWord("ceci"), "Bilingual spellcheck recognizes French word 'ceci'");
+        auto d6 = eng.decideOnCommit(0, "ui", {}, "Ok ceci est ");
+        check(d6.was_autocorrected && (d6.commit_text == "un" || d6.commit_text == "oui" || d6.commit_text == "qui"),
+              "FR 2-letter typo fix ('Ok ceci est ui'): ui -> " + d6.commit_text);
+        auto d6b = eng.decideOnCommit(0, "jr", {}, "oui ");
+        check(d6b.was_autocorrected && d6b.commit_text == "je",
+              "FR 2-letter neighbor typo fix: jr -> " + d6b.commit_text);
+        auto d7 = eng.decideOnCommit(0, "UI", {}, "the new ");
+        check(!d7.was_autocorrected && d7.commit_text == "UI",
+              "Uppercase acronym 'UI' stays protected: UI -> " + d7.commit_text);
     }
 
     // 4. Subtlety / Anti-overcorrection: valid words, tech terms, code-switching, URLs, acronyms

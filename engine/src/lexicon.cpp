@@ -471,10 +471,10 @@ std::vector<Candidate> Lexicon::generateCandidates(
             int missing_bits = __builtin_popcount(typed_mask & ~cmask);
             if (missing_bits > max_ed) continue;
 
-            // First-char sanity for short words: require first char match, neighbor, or transposition
+            // First-char sanity: allow exact match, neighbor, transposition, OR omitted first char (e.g. "ui" -> "oui")
             if (n >= 2 && e.folded[0] != folded[0] &&
                 !spatial.isNeighbor(folded[0], e.folded[0]) &&
-                !(e.folded.size() >= 2 && e.folded[1] == folded[0] && e.folded[0] == folded[1])) {
+                !(e.folded.size() >= 2 && e.folded[1] == folded[0])) {
                 continue;
             }
 

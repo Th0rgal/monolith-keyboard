@@ -33,7 +33,11 @@ class NativeEngine {
         ptr = nativeCreate()
     }
 
-    fun initializeAssets(context: Context) {
+    /**
+     * Lightweight initialization for SpellCheckerService: loads only the binary lexicon
+     * and personal dictionary (<3 MiB RAM, no 35 MiB GGUF Transformer loaded).
+     */
+    fun initializeLexiconOnly(context: Context) {
         val filesDir = context.filesDir
         val lexFile = File(filesDir, "monolith_lexicon.bin")
         copyAssetIfNeeded(context, "monolith_lexicon.bin", lexFile)
@@ -48,6 +52,11 @@ class NativeEngine {
             val n = nativeLoadPersonalDict(ptr, personalFile.absolutePath)
             Log.i(TAG, "Loaded personal dictionary: $n words")
         }
+    }
+
+    fun initializeAssets(context: Context) {
+        initializeLexiconOnly(context)
+        val filesDir = context.filesDir
 
         // Load personal text replacement shortcuts (imported from iPhone TextReplacements.db)
         val shortcutsFile = File(filesDir, "shortcuts.tsv")
@@ -160,6 +169,11 @@ class NativeEngine {
         nativeRecordReverted(ptr, rawTyped, rejectedCorrection)
     }
 
+    fun isValidWord(word: String): Boolean {
+        if (ptr == 0L || word.isEmpty()) return true
+        return nativeIsValidWord(ptr, word)
+    }
+
     fun addPersonalWord(word: String) {
         if (ptr == 0L) return
         nativeAddPersonalWord(ptr, word)
@@ -239,6 +253,7 @@ class NativeEngine {
         xs: FloatArray, ys: FloatArray, keys: ByteArray
     )
     private external fun nativeRecordReverted(ptr: Long, raw: String, rejected: String)
+    private external fun nativeIsValidWord(ptr: Long, word: String): Boolean
     private external fun nativeAddPersonalWord(ptr: Long, word: String)
 
     companion object {
