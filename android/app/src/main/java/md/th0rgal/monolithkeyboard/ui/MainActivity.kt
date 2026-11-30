@@ -4,18 +4,21 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.text.InputType
+import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -23,12 +26,17 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import md.th0rgal.monolithkeyboard.R
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.ime.HapticFeedback
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
@@ -37,12 +45,20 @@ import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 import java.io.File
 
 /**
- * Companion Settings, Live Scratchpad, Subtlety Controls & Private Telemetry Inspector.
- * - Matches Android 15 Material You Dynamic Light & Dark palette (same as Gboard)
- * - Double-tap anywhere outside the scratchpad EditText hides the keyboard immediately
- * - Live haptic preview on slider & real-time SharedPreferences sync with MonolithImeService
+ * Companion Settings, Live Scratchpad, Subtlety Controls & Offline Personalization Inspector.
+ * - Unified with the Razr 60 Ultra Monolith design system:
+ *   Obsidian (#141414) / Warm Paper (#FBFAF6), Michelangelus + IBM Plex Sans + Lilex,
+ *   Folio-style floating frosted bottom pill island (Setup · Test · Stats),
+ *   Razr UiModeManager dark-mode parity, and external cover-screen camera exclusion.
+ * - Zero Compose dependency and zero network permissions to keep the lean-infer C++ IME APK lean.
  */
 class MainActivity : AppCompatActivity() {
+
+    private enum class Tab(val label: String) {
+        SETUP("Setup"),
+        TEST("Test"),
+        STATS("Stats"),
+    }
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var telemetry: TypingTelemetryDb
@@ -51,32 +67,40 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modelStatusView: TextView
     private lateinit var recentView: TextView
     private lateinit var syncStatusView: TextView
+    private lateinit var overlayStatusView: TextView
     private lateinit var telemetrySwitch: Switch
     private lateinit var personalizeSwitch: Switch
     private lateinit var scratchpad: EditText
     private lateinit var doubleTapDetector: GestureDetector
-    private lateinit var overlayStatusView: TextView
+
+    private var activeTab: Tab = Tab.SETUP
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
         telemetry = TypingTelemetryDb(this)
         previewHaptics = HapticFeedback(this)
         val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
+        telemetry.enabled = prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, false)
 
         doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 // Allow normal double-tap word selection inside the scratchpad itself;
                 // double-tapping anywhere else on the app hides the keyboard cleanly!
-                val r = Rect()
-                scratchpad.getGlobalVisibleRect(r)
-                if (!r.contains(e.rawX.toInt(), e.rawY.toInt())) {
-                    hideKeyboard()
-                    return true
+                if (::scratchpad.isInitialized && scratchpad.isShown) {
+                    val r = Rect()
+                    scratchpad.getGlobalVisibleRect(r)
+                    if (r.contains(e.rawX.toInt(), e.rawY.toInt())) {
+                        return false
+                    }
                 }
-                return false
+                hideKeyboard()
+                return true
             }
         })
 
+        // Restore v0.2.8 Razr 60 Ultra UiModeManager dark-mode parity
         val uiModeMgr = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
         val isDark = when (uiModeMgr?.nightMode) {
             UiModeManager.MODE_NIGHT_YES -> true
@@ -84,36 +108,82 @@ class MainActivity : AppCompatActivity() {
             else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
         }
+        val cfg = resources.configuration
+        val isCoverScreen = cfg.screenHeightDp in 1..540 && cfg.screenWidthDp in 280..540
 
-        // Self-contained Subtle Warm Stone Light & Dark palette (no system RRO dependency)
-        val bg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
-        val cardBg = if (isDark) 0xFF312D2A.toInt() else 0xFFFFFFFF.toInt()
-        val border = if (isDark) 0xFF47413D.toInt() else 0xFFDBD4CC.toInt()
-        val fg = if (isDark) 0xFFF5F1EE.toInt() else 0xFF1E1B18.toInt()
-        val muted = if (isDark) 0xFFA69E98.toInt() else 0xFF6B635C.toInt()
-        val accent = 0xFFDFB99B.toInt()
-        val accentText = 0xFF261C14.toInt()
-        val btnSecBg = if (isDark) 0xFF362F2A.toInt() else 0xFFE6DDD4.toInt()
+        // Canonical Razr / thomas.md Obsidian & Warm Paper palette
+        val bg = if (isDark) 0xFF141414.toInt() else 0xFFFBFAF6.toInt()
+        val cardBg = if (isDark) 0xFF1B1A19.toInt() else 0xFFF3F0EA.toInt()
+        val inputBg = if (isDark) 0xFF141414.toInt() else 0xFFFBFAF6.toInt()
+        val border = if (isDark) 0xFF2C2A27.toInt() else 0xFFE0DBD1.toInt()
+        val fg = if (isDark) 0xFFF3F0EA.toInt() else 0xFF141414.toInt()
+        val muted = if (isDark) 0xFF9C978E.toInt() else 0xFF5C574D.toInt()
+        val primaryBg = fg
+        val primaryFg = bg
+        val btnSecBg = if (isDark) 0xFF252422.toInt() else 0xFFE9E5DC.toInt()
+
+        val glassBg = if (isDark) 0xDC161413.toInt() else 0xE6FBFAF6.toInt()
+        val glassBorder = if (isDark) 0x33EAE5DC else 0x1F171614
+        val pillSelectedBg = if (isDark) 0x24EAE5DC else 0x14171614
+        val pillSelectedBorder = if (isDark) 0x2EEAE5DC else 0x1A171614
+
+        val fontSerif = ResourcesCompat.getFont(this, R.font.michelangelus_regular)
+            ?: Typeface.SERIF
+        val fontSans = ResourcesCompat.getFont(this, R.font.ibm_plex_sans_regular)
+            ?: Typeface.SANS_SERIF
+        val fontSansMed = ResourcesCompat.getFont(this, R.font.ibm_plex_sans_medium)
+            ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val fontMono = ResourcesCompat.getFont(this, R.font.lilex_regular)
+            ?: Typeface.MONOSPACE
 
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
+        fun pxF(v: Float) = v * dp
 
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
 
-        val root = ScrollView(this).apply { setBackgroundColor(bg) }
+        val frameRoot = FrameLayout(this).apply { setBackgroundColor(bg) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(bg)
+            clipToPadding = false
+        }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(18), px(24), px(18), px(36))
+            setPadding(px(18), px(20), px(18), px(96))
         }
-        root.addView(col)
+        scroll.addView(col)
+        frameRoot.addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        fun attachPressPhysics(v: View) {
+            v.setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                }
+                false
+            }
+        }
 
         fun card(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(16), px(14), px(16), px(14))
             background = GradientDrawable().apply {
                 setColor(cardBg)
-                cornerRadius = 16f * dp
+                cornerRadius = pxF(14f)
                 setStroke(px(1), border)
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -126,38 +196,46 @@ class MainActivity : AppCompatActivity() {
             Button(this).apply {
                 text = label
                 isAllCaps = false
-                setTextColor(if (primary) accentText else fg)
+                typeface = fontSansMed
+                textSize = 13.5f
+                stateListAnimator = null
+                setTextColor(if (primary) primaryFg else fg)
                 background = GradientDrawable().apply {
-                    setColor(if (primary) accent else btnSecBg)
-                    cornerRadius = 12f * dp
+                    setColor(if (primary) primaryBg else btnSecBg)
+                    cornerRadius = pxF(999f)
+                    if (!primary) setStroke(px(1), border)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = px(8) }
+                attachPressPhysics(this)
                 setOnClickListener { onClick() }
             }
 
-        // Header
+        // Editorial Michelangelus header
         col.addView(TextView(this).apply {
             text = "Monolith Keyboard"
-            textSize = 24f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = 28f
+            typeface = fontSerif
             setTextColor(fg)
         })
         col.addView(TextView(this).apply {
-            text = "QWERTY bilingue FR / EN · Razr 60 Ultra · 100 % offline\nDouble-tape n'importe où sur l'app pour cacher le clavier"
-            textSize = 12.5f
+            text = "QWERTY bilingue FR / EN · Razr 60 Ultra · 100 % offline"
+            textSize = 12f
+            typeface = fontMono
             setTextColor(muted)
-            setPadding(0, px(3), 0, px(14))
+            setPadding(0, px(4), 0, px(16))
         })
 
-        // Setup card
-        col.addView(card().apply {
+        // ---- TAB 1: SETUP & TUNING ----
+        val setupSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        setupSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
                 text = "Activation"
                 textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = fontSansMed
                 setTextColor(fg)
             })
             addView(makeButton("1. Activer Monolith dans Android", primary = true) {
@@ -172,7 +250,7 @@ class MainActivity : AppCompatActivity() {
                     startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            android.net.Uri.parse("package:$packageName")
+                            Uri.parse("package:$packageName")
                         )
                     )
                 } catch (_: Throwable) {
@@ -181,46 +259,19 @@ class MainActivity : AppCompatActivity() {
             })
             overlayStatusView = TextView(this@MainActivity).apply {
                 textSize = 12.5f
+                typeface = fontSans
                 setTextColor(muted)
                 setPadding(0, px(8), 0, 0)
             }
             addView(overlayStatusView)
         })
 
-        // Live test scratchpad
-        col.addView(card().apply {
-            addView(TextView(this@MainActivity).apply {
-                text = "Zone de test (FR / EN / accents appui long / Backspace undo)"
-                textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(fg)
-            })
-            scratchpad = EditText(this@MainActivity).apply {
-                hint = "Ex: cest deja beaucoup plus agreable, I dont think we need google..."
-                setHintTextColor(muted)
-                setTextColor(fg)
-                minLines = 3
-                gravity = Gravity.TOP
-                setPadding(px(12), px(10), px(12), px(10))
-                background = GradientDrawable().apply {
-                    setColor(bg)
-                    cornerRadius = 12f * dp
-                    setStroke(px(1), border)
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(10) }
-            }
-            addView(scratchpad)
-        })
-
         // Subtlety preset card
-        col.addView(card().apply {
+        setupSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
                 text = "Subtilité de l'autocorrection"
                 textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = fontSansMed
                 setTextColor(fg)
             })
             val presetNames = listOf("Ultra-Subtil", "iOS Équilibré", "Actif")
@@ -231,6 +282,7 @@ class MainActivity : AppCompatActivity() {
             )
             val descView = TextView(this@MainActivity).apply {
                 textSize = 12.5f
+                typeface = fontSans
                 setTextColor(muted)
                 setPadding(0, px(8), 0, 0)
             }
@@ -242,10 +294,11 @@ class MainActivity : AppCompatActivity() {
             fun stylePresetButtons(selected: Int) {
                 for (i in buttons.indices) {
                     val active = (i == selected)
-                    buttons[i].setTextColor(if (active) accentText else fg)
+                    buttons[i].setTextColor(if (active) primaryFg else fg)
                     buttons[i].background = GradientDrawable().apply {
-                        setColor(if (active) accent else btnSecBg)
-                        cornerRadius = 10f * dp
+                        setColor(if (active) primaryBg else btnSecBg)
+                        cornerRadius = pxF(999f)
+                        if (!active) setStroke(px(1), border)
                     }
                 }
                 descView.text = presetDescs.getOrElse(selected) { presetDescs[1] }
@@ -255,10 +308,13 @@ class MainActivity : AppCompatActivity() {
                 val b = Button(this@MainActivity).apply {
                     text = presetNames[i]
                     isAllCaps = false
-                    textSize = 12.5f
+                    typeface = fontSansMed
+                    textSize = 12f
+                    stateListAnimator = null
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                         if (i > 0) marginStart = px(6)
                     }
+                    attachPressPhysics(this)
                     setOnClickListener {
                         prefs.edit().putInt(MonolithImeService.KEY_SUBTLETY_PRESET, i).apply()
                         stylePresetButtons(i)
@@ -275,12 +331,12 @@ class MainActivity : AppCompatActivity() {
             addView(descView)
         })
 
-        // Settings toggles & live haptic slider
-        col.addView(card().apply {
+        // Settings toggles & live haptic slider (including v0.2.14 KEY_SELECTION_TOOLBAR parity)
+        setupSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
                 text = "Frappe & Haptique"
                 textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = fontSansMed
                 setTextColor(fg)
             })
 
@@ -293,6 +349,7 @@ class MainActivity : AppCompatActivity() {
                 row.addView(TextView(this@MainActivity).apply {
                     text = title
                     textSize = 14f
+                    typeface = fontSans
                     setTextColor(fg)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
@@ -315,7 +372,8 @@ class MainActivity : AppCompatActivity() {
             val initPct = (prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f) * 100).toInt()
             val hapticLabel = TextView(this@MainActivity).apply {
                 text = "Intensité haptique : $initPct %"
-                textSize = 13f
+                textSize = 12.5f
+                typeface = fontMono
                 setTextColor(muted)
                 setPadding(0, px(10), 0, px(4))
             }
@@ -341,26 +399,67 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
-        // Model & Private Local Telemetry card
-        col.addView(card().apply {
+        // ---- TAB 2: LIVE SCRATCHPAD ----
+        val testSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        testSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Modèle local & Collecte personnelle (zéro réseau)"
+                text = "Zone de test (FR / EN / accents appui long / Backspace undo)"
                 textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = fontSansMed
+                setTextColor(fg)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Double-tape en dehors du champ pour refermer le clavier."
+                textSize = 12f
+                typeface = fontSans
+                setTextColor(muted)
+                setPadding(0, px(4), 0, 0)
+            })
+            scratchpad = EditText(this@MainActivity).apply {
+                hint = "Ex: cest deja beaucoup plus agreable, I dont think we need cloud..."
+                setHintTextColor(muted)
+                setTextColor(fg)
+                typeface = fontSans
+                textSize = 15f
+                minLines = 5
+                gravity = Gravity.TOP
+                setPadding(px(12), px(10), px(12), px(10))
+                background = GradientDrawable().apply {
+                    setColor(inputBg)
+                    cornerRadius = pxF(10f)
+                    setStroke(px(1), border)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = px(10) }
+            }
+            addView(scratchpad)
+        })
+
+        // ---- TAB 3: MODEL STATUS & C5 OFFLINE PERSONALIZATION ----
+        val statsSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        statsSection.addView(card().apply {
+            addView(TextView(this@MainActivity).apply {
+                text = "Modèle lean-infer & Collecte locale (zéro réseau)"
+                textSize = 15f
+                typeface = fontSansMed
                 setTextColor(fg)
             })
 
             modelStatusView = TextView(this@MainActivity).apply {
-                textSize = 13f
+                textSize = 12.5f
+                typeface = fontMono
                 setTextColor(muted)
-                setPadding(0, px(6), 0, px(4))
+                setPadding(0, px(8), 0, px(4))
             }
             addView(modelStatusView)
 
             statsView = TextView(this@MainActivity).apply {
-                textSize = 13f
+                textSize = 12.5f
+                typeface = fontMono
                 setTextColor(muted)
-                setPadding(0, px(2), 0, px(8))
+                setPadding(0, px(2), 0, px(10))
             }
             addView(statsView)
 
@@ -371,6 +470,7 @@ class MainActivity : AppCompatActivity() {
             telRow.addView(TextView(this@MainActivity).apply {
                 text = "Opt-in : journaliser localement (hors mdp/banques/incognito)"
                 textSize = 13.5f
+                typeface = fontSans
                 setTextColor(fg)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -402,8 +502,8 @@ class MainActivity : AppCompatActivity() {
             })
 
             recentView = TextView(this@MainActivity).apply {
-                textSize = 12f
-                typeface = Typeface.MONOSPACE
+                textSize = 11.5f
+                typeface = fontMono
                 setTextColor(muted)
                 setPadding(0, px(10), 0, 0)
             }
@@ -411,17 +511,18 @@ class MainActivity : AppCompatActivity() {
         })
 
         // C5 Strictly Offline Local Personalization Card (Zero Network Egress)
-        col.addView(card().apply {
+        statsSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Personnalisation locale hors-ligne (zéro réseau)"
+                text = "Personnalisation locale hors-ligne (C5 · zéro réseau)"
                 textSize = 15f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = fontSansMed
                 setTextColor(fg)
             })
             syncStatusView = TextView(this@MainActivity).apply {
-                textSize = 12.5f
+                textSize = 12f
+                typeface = fontMono
                 setTextColor(muted)
-                setPadding(0, px(4), 0, px(8))
+                setPadding(0, px(6), 0, px(8))
             }
             addView(syncStatusView)
 
@@ -432,6 +533,7 @@ class MainActivity : AppCompatActivity() {
             optInRow.addView(TextView(this@MainActivity).apply {
                 text = "Opt-in : calibration & classement personnel (veille + en charge)"
                 textSize = 13.5f
+                typeface = fontSans
                 setTextColor(fg)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -486,7 +588,91 @@ class MainActivity : AppCompatActivity() {
             })
         })
 
-        setContentView(root)
+        col.addView(setupSection)
+        col.addView(testSection)
+        col.addView(statsSection)
+
+        // ---- FLOATING FROSTED PILL NAVIGATION ISLAND (Razr cover-camera-aware) ----
+        val pillBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(5), px(5), px(5), px(5))
+            elevation = pxF(12f)
+            background = GradientDrawable().apply {
+                setColor(glassBg)
+                cornerRadius = pxF(999f)
+                setStroke(maxOf(1, (0.75f * dp).toInt()), glassBorder)
+            }
+        }
+
+        val tabViews = LinkedHashMap<Tab, TextView>()
+        fun updateTabs(selected: Tab) {
+            activeTab = selected
+            setupSection.visibility = if (selected == Tab.SETUP) View.VISIBLE else View.GONE
+            testSection.visibility = if (selected == Tab.TEST) View.VISIBLE else View.GONE
+            statsSection.visibility = if (selected == Tab.STATS) View.VISIBLE else View.GONE
+            if (selected != Tab.TEST) hideKeyboard()
+            if (selected == Tab.STATS) refreshStats()
+
+            for ((tab, tv) in tabViews) {
+                val isSel = tab == selected
+                tv.setTextColor(if (isSel) fg else muted)
+                tv.typeface = if (isSel) fontSansMed else fontSans
+                tv.background = if (isSel) {
+                    GradientDrawable().apply {
+                        setColor(pillSelectedBg)
+                        cornerRadius = pxF(999f)
+                        setStroke(maxOf(1, (0.5f * dp).toInt()), pillSelectedBorder)
+                    }
+                } else {
+                    null
+                }
+            }
+        }
+
+        for (tab in Tab.entries) {
+            val tv = TextView(this).apply {
+                text = tab.label
+                textSize = 12.5f
+                typeface = fontSansMed
+                gravity = Gravity.CENTER
+                setPadding(px(16), px(9), px(16), px(9))
+                attachPressPhysics(this)
+                setOnClickListener {
+                    updateTabs(tab)
+                    scroll.smoothScrollTo(0, 0)
+                }
+            }
+            tabViews[tab] = tv
+            pillBar.addView(tv)
+        }
+
+        val pillParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            if (isCoverScreen) (Gravity.BOTTOM or Gravity.START) else (Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        ).apply {
+            if (isCoverScreen) {
+                marginStart = px(12)
+                marginEnd = px(150)
+                bottomMargin = px(12)
+            } else {
+                bottomMargin = px(16)
+            }
+        }
+        frameRoot.addView(pillBar, pillParams)
+
+        ViewCompat.setOnApplyWindowInsetsListener(frameRoot) { _, insets ->
+            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            col.setPadding(px(18), sys.top + px(16), px(18), sys.bottom + px(92))
+            val lp = pillBar.layoutParams as FrameLayout.LayoutParams
+            lp.bottomMargin = sys.bottom + px(if (isCoverScreen) 10 else 14)
+            pillBar.layoutParams = lp
+            insets
+        }
+
+        updateTabs(Tab.SETUP)
+        setContentView(frameRoot)
         refreshStats()
         refreshOverlayStatus()
     }
@@ -500,7 +686,9 @@ class MainActivity : AppCompatActivity() {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         val token = currentFocus?.windowToken ?: window.decorView.windowToken
         imm.hideSoftInputFromWindow(token, 0)
-        scratchpad.clearFocus()
+        if (::scratchpad.isInitialized) {
+            scratchpad.clearFocus()
+        }
     }
 
     override fun onResume() {
