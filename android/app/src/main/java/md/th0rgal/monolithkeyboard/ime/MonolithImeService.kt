@@ -6,6 +6,7 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
@@ -203,8 +204,19 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         null
     }
 
+    private fun isMultiLineField(info: EditorInfo?): Boolean {
+        val inputType = info?.inputType ?: 0
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        return cls == InputType.TYPE_CLASS_TEXT &&
+            (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+    }
+
     private fun enterLabelFor(info: EditorInfo?): String {
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
+        val imeOptions = info?.imeOptions ?: 0
+        if ((imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) {
+            return "return"
+        }
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
         return when (action) {
             EditorInfo.IME_ACTION_SEARCH -> "search"
             EditorInfo.IME_ACTION_SEND -> "send"
@@ -503,10 +515,14 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             commitComposingWord(ic, trailingDelim = "")
         }
         val info = currentInputEditorInfo
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        val noEnterAction = ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val imeOptions = info?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
         if (!noEnterAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
             ic.performEditorAction(action)
+        } else if (isMultiLineField(info) || noEnterAction) {
+            // Direct newline commit avoids messaging apps (e.g. WhatsApp) intercepting KEYCODE_ENTER as Send.
+            ic.commitText("\n", 1)
         } else {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
         }
