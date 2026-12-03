@@ -364,6 +364,9 @@ def main():
     ap.add_argument("--save-every", type=int, default=2500)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--llama-cpp-dir", type=Path, default=None)
+    ap.add_argument("--personal-jsonl", type=Path, default=None, help="Optional personal_finetune.jsonl for gentle post-pretraining adaptation")
+    ap.add_argument("--personal-epochs", type=int, default=3)
+    ap.add_argument("--personal-lr", type=float, default=5e-5)
     args = ap.parse_args()
 
     torch.manual_seed(args.seed)
@@ -481,6 +484,57 @@ def main():
             model.save_pretrained(str(ckpt))
             tokenizer.save_pretrained(str(ckpt))
             print(f"[ckpt] Saved checkpoint {ckpt}", flush=True)
+
+    if args.personal_jsonl and args.personal_jsonl.exists():
+        raw_texts = []
+        for line in args.personal_jsonl.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                t = str(obj.get("text", "")).strip()
+                if len(t) >= 4:
+                    raw_texts.append(t)
+            except Exception:
+                continue
+        if raw_texts:
+            print(f"[personal-ft] Fine-tuning on {len(raw_texts)} personal samples for {args.personal_epochs} epochs (lr={args.personal_lr})...", flush=True)
+            ft_opt = torch.optim.AdamW(model.parameters(), lr=args.personal_lr, betas=(0.9, 0.95), weight_decay=0.05)
+            model.train()
+            rng_ft = random.Random(args.seed + 999)
+            for ep in range(1, args.personal_epochs + 1):
+                rng_ft.shuffle(raw_texts)
+                ep_loss = 0.0
+                ep_steps = 0
+                for i in range(0, len(raw_texts), 16):
+                    batch_texts = raw_texts[i : i + 16]
+                    enc = tokenizer(
+                        batch_texts,
+                        truncation=True,
+                        max_length=args.seq_len,
+                        padding=True,
+                        return_tensors="pt",
+                    )
+                    ids = enc["input_ids"].to(device)
+                    if ids.size(1) < 2:
+                        continue
+                    x_ft = ids[:, :-1]
+                    y_ft = ids[:, 1:].clone()
+                    y_ft[y_ft == tokenizer.pad_token_id] = -100
+                    ft_opt.zero_grad(set_to_none=True)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        out_ft = model(input_ids=x_ft)
+                        loss_ft = F.cross_entropy(
+                            out_ft.logits.reshape(-1, out_ft.logits.size(-1)),
+                            y_ft.reshape(-1),
+                            ignore_index=-100,
+                        )
+                    loss_ft.backward()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                    ft_opt.step()
+                    ep_loss += loss_ft.item()
+                    ep_steps += 1
+                print(f"[personal-ft] epoch {ep}/{args.personal_epochs} avg_loss={ep_loss / max(1, ep_steps):.4f}", flush=True)
 
     # Save final HF checkpoint in fp16/bf16-safe fp32 weights for clean GGUF conversion
     hf_dir.mkdir(parents=True, exist_ok=True)
