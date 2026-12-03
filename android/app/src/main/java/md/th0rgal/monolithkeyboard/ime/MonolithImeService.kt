@@ -372,8 +372,13 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             fullBefore
         }
 
-        if (!autocorrectEnabled) {
+        // If the composing text is glued directly to a preceding letter/digit (e.g. mid-word
+        // edit or after backspacing into a word like "j'espè" + "re" or "To" + "ut"), never
+        // autocorrect the suffix as a standalone word.
+        val isMidWordFragment = contextBefore.lastOrNull()?.isLetterOrDigit() == true
+        if (!autocorrectEnabled || isMidWordFragment) {
             ic.commitText(raw + trailingDelim, 1)
+            pendingUndo = null
             return
         }
 
