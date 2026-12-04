@@ -152,6 +152,34 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
         out.push_back(sit->second);
     }
 
+    // French elision prefix handling (l', d', n', j', m', t', s', c', qu', jusqu', lorsqu', puisqu')
+    {
+        auto apos = raw_typed.find('\'');
+        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
+            !lexicon_.isExactWord(raw_typed)) {
+            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
+            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
+                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
+                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
+                std::string orig_pfx = raw_typed.substr(0, apos + 1);
+                std::string stem = raw_typed.substr(apos + 1);
+                std::vector<TouchPoint> stem_touches;
+                if (touches.size() == raw_typed.size()) {
+                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
+                }
+                auto stem_sugs = suggestWhileTyping(display_id, stem, stem_touches, context_before + " de ");
+                for (const auto& s : stem_sugs) {
+                    std::string full = orig_pfx + s;
+                    if (std::find(out.begin(), out.end(), full) == out.end()) {
+                        out.push_back(std::move(full));
+                        if (out.size() >= 3) break;
+                    }
+                }
+                if (!out.empty()) return out;
+            }
+        }
+    }
+
     const auto& sp = spatialFor(display_id);
     auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 6);
 
@@ -215,6 +243,35 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
+    // French elision prefix handling: split "j'espere" -> "j'" + "espere", "l'interfsce" -> "l'" + "interfsce"
+    {
+        auto apos = raw_typed.find('\'');
+        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
+            !lexicon_.isExactWord(raw_typed)) {
+            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
+            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
+                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
+                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
+                std::string orig_pfx = raw_typed.substr(0, apos + 1);
+                std::string stem = raw_typed.substr(apos + 1);
+                std::vector<TouchPoint> stem_touches;
+                if (touches.size() == raw_typed.size()) {
+                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
+                }
+                // Bias context toward French since an explicit French elision prefix was typed
+                CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + " de ");
+                dec.commit_text = orig_pfx + sub.commit_text;
+                dec.was_autocorrected = sub.was_autocorrected;
+                dec.is_accent_only = sub.is_accent_only;
+                dec.confidence = sub.confidence;
+                for (const auto& s : sub.suggestions) {
+                    dec.suggestions.push_back(orig_pfx + s);
+                }
+                return dec;
+            }
+        }
+    }
+
     const auto& sp = spatialFor(display_id);
     auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 12);
     if (cands.empty()) {
@@ -273,23 +330,30 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             }
             float margin = best.total_score - raw_score;
             bool allow_replace = false;
-            if (reranker_.isLoaded() && margin >= 1.5f) {
+            bool raw_is_en_only = ((raw_flags & kLangEn) != 0) && ((raw_flags & kLangFr) == 0);
+            bool best_is_fr = (best.flags & kLangFr) != 0;
+            if (reranker_.isLoaded() && margin >= 1.2f) {
                 allow_replace = true;
-            } else if (raw_lower == "ca" && fr_affinity_ > 0.20f) {
+            } else if (raw_lower == "ca" && fr_affinity_ >= 0.0f) {
                 allow_replace = true;
             } else if (raw_lower == "dont" && fr_affinity_ < -0.15f && best.word == "don't") {
                 // Bilingual smart disambiguation: "dont" stays French in FR, becomes "don't" in EN!
+                allow_replace = true;
+            } else if (best_is_fr && fr_affinity_ > 0.15f && raw_typed.size() >= 4 &&
+                       !(raw_flags & (kLangPersonal | kLangTech)) &&
+                       (raw_is_en_only || best.unigram_logp >= raw_unigram - 0.4f)) {
+                // French context accent restoration even when unaccented form exists in EN (e.g. "debut"->"début", "Pret"->"Prêt", "Apres"->"Après")
                 allow_replace = true;
             }
             if (allow_replace) {
                 dec.commit_text = best_cased;
                 dec.was_autocorrected = true;
                 dec.is_accent_only = true;
-                dec.confidence = std::clamp(0.55f + 0.15f * margin, 0.60f, 0.99f);
+                dec.confidence = std::clamp(0.65f + 0.12f * std::max(0.0f, margin), 0.65f, 0.99f);
             }
             return dec;
         } else {
-            if (best.unigram_logp > -13.5f) {
+            if (best.unigram_logp > -15.5f || (best.flags & kLangPersonal) != 0) {
                 dec.commit_text = best_cased;
                 dec.was_autocorrected = true;
                 dec.is_accent_only = true;
@@ -307,10 +371,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         if (raw_flags & (kLangPersonal | kLangTech)) {
             return dec;
         }
-        if (raw_typed.size() <= 3) {
-            return dec;
-        }
-        if (!reranker_.isLoaded()) {
+        if (raw_typed.size() <= 2) {
             return dec;
         }
         float raw_score = -1e9f;
@@ -318,18 +379,33 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             if (c.is_exact_raw) { raw_score = c.total_score; break; }
         }
         float gap = best.total_score - raw_score;
-        if (best.edit_distance == 1 && gap >= cfg_.valid_word_min_lm_gap && best.spatial_logp > -2.5f) {
+        if (reranker_.isLoaded()) {
+            if (best.edit_distance == 1 && gap >= cfg_.valid_word_min_lm_gap && best.spatial_logp > -3.2f) {
+                dec.commit_text = best_cased;
+                dec.was_autocorrected = true;
+                dec.confidence = std::clamp(0.55f + 0.1f * (gap - cfg_.valid_word_min_lm_gap), 0.6f, 0.95f);
+            }
+            return dec;
+        }
+        // Cross-language false-positive rescue without LM: e.g. typing in FR and hitting
+        // "maid" (EN-only) -> "mais" (top FR), "Dams" -> "Dans", "pad" -> "pas".
+        bool wrong_lang_fr = (fr_affinity_ > 0.30f && !(raw_flags & kLangFr) && (best.flags & kLangFr));
+        bool wrong_lang_en = (fr_affinity_ < -0.30f && !(raw_flags & kLangEn) && (best.flags & kLangEn));
+        if ((wrong_lang_fr || wrong_lang_en) &&
+            best.edit_distance == 1 &&
+            best.spatial_logp > -2.8f &&
+            best.unigram_logp > raw_unigram + 2.2f) {
             dec.commit_text = best_cased;
             dec.was_autocorrected = true;
-            dec.confidence = std::clamp(0.55f + 0.1f * (gap - cfg_.valid_word_min_lm_gap), 0.6f, 0.95f);
+            dec.confidence = std::clamp(0.75f + 0.05f * best.spatial_logp, 0.65f, 0.94f);
         }
         return dec;
     }
 
     // Case 3: Genuine OOV typo (including clear 2-letter typos like "ui" -> "oui"/"un", "jr" -> "je")
     if (raw_typed.size() == 2) {
-        bool tight_spatial = (best.edit_distance == 1 && best.spatial_logp > -4.2f);
-        bool very_common = (best.unigram_logp > -8.2f);
+        bool tight_spatial = (best.edit_distance == 1 && best.spatial_logp > -4.6f);
+        bool very_common = (best.unigram_logp > -8.6f);
         if (tight_spatial && very_common) {
             dec.commit_text = best_cased;
             dec.was_autocorrected = true;
@@ -338,14 +414,16 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     } else if (raw_typed.size() >= 3) {
         bool plausible_spatial =
             (best.edit_distance == 1 && best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1) ||
-            (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && raw_typed.size() >= 5 &&
+            (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && raw_typed.size() >= 4 &&
              best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2);
-        float min_freq = (best.edit_distance == 1) ? -14.8f : -12.5f;
+        float min_freq = (best.edit_distance == 1)
+            ? -15.2f
+            : (raw_typed.size() == 4 ? -11.5f : -13.5f);
         bool common_enough = (best.unigram_logp > min_freq) || ((best.flags & kLangPersonal) != 0);
         if (plausible_spatial && common_enough) {
             dec.commit_text = best_cased;
             dec.was_autocorrected = true;
-            dec.confidence = std::clamp(0.88f + 0.05f * best.spatial_logp, 0.55f, 0.96f);
+            dec.confidence = std::clamp(0.88f + 0.04f * best.spatial_logp, 0.55f, 0.96f);
         }
     }
     return dec;

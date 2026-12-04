@@ -110,9 +110,9 @@ std::pair<int, float> scoreSpatialAlignment(
     cost[0][0] = 0.0f;
 
     // Costs (positive = penalty; negated at the end to become log-prob)
-    constexpr float kInsCost = 3.6f;     // missed a key
-    constexpr float kDelCost = 3.8f;     // accidental extra key
-    constexpr float kTransCost = 1.65f;  // fast two-thumb rollover swap (e.g. "teh" -> "the", "frnaçais")
+    constexpr float kInsCost = 3.0f;     // missed a key
+    constexpr float kDelCost = 3.2f;     // accidental extra key
+    constexpr float kTransCost = 1.45f;  // fast two-thumb rollover swap (e.g. "teh" -> "the", "frnaçais")
 
     const bool has_touches = (static_cast<int>(touches.size()) == n);
 
@@ -155,7 +155,11 @@ std::pair<int, float> scoreSpatialAlignment(
                             float lp_target = spatial.logProbTouchGivenKey(touches[i - 1], cand[j - 1]);
                             float lp_typed = spatial.logProbTouchGivenKey(touches[i - 1], typed[i - 1]);
                             // Relative log-likelihood penalty (smaller when touch actually landed near target!)
-                            sub_pen = std::max(0.35f, (lp_typed - lp_target) * 0.72f + 0.55f);
+                            sub_pen = std::max(0.35f, (lp_typed - lp_target) * 0.62f + 0.45f);
+                            // Direct QWERTY neighbor slips should never be penalized like wild taps
+                            if (spatial.isNeighbor(typed[i - 1], cand[j - 1])) {
+                                sub_pen = std::min(sub_pen, 2.35f);
+                            }
                         } else {
                             sub_pen = -spatial.keyProximityLogProb(typed[i - 1], cand[j - 1]);
                         }
@@ -471,15 +475,17 @@ std::vector<Candidate> Lexicon::generateCandidates(
             int missing_bits = __builtin_popcount(typed_mask & ~cmask);
             if (missing_bits > max_ed) continue;
 
-            // First-char sanity: allow exact match, neighbor, transposition, OR omitted first char (e.g. "ui" -> "oui")
+            // First-char sanity: allow exact match, neighbor, omitted first char ("ui"->"oui"),
+            // or extra accidental first char
             if (n >= 2 && e.folded[0] != folded[0] &&
                 !spatial.isNeighbor(folded[0], e.folded[0]) &&
-                !(e.folded.size() >= 2 && e.folded[1] == folded[0])) {
+                !(e.folded.size() >= 2 && e.folded[1] == folded[0]) &&
+                !(folded.size() >= 2 && folded[1] == e.folded[0])) {
                 continue;
             }
 
             auto [ed, sp_lp] = scoreSpatialAlignment(folded, e.folded, touches, spatial, max_ed);
-            if (ed <= max_ed && sp_lp > -9.0f) {
+            if (ed <= max_ed && sp_lp > -12.0f) {
                 pushGroup(leader_idx, ed, sp_lp);
             }
         }

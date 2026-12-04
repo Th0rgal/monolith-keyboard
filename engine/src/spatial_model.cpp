@@ -139,8 +139,8 @@ void SpatialModel::observeConfirmedTouch(char intended_key, float x, float y, fl
     float ey = oy - g.my;
     float vx = (1.0f - lr) * (g.sx * g.sx) + lr * (ex * ex);
     float vy = (1.0f - lr) * (g.sy * g.sy) + lr * (ey * ey);
-    g.sx = std::clamp(std::sqrt(vx), 0.030f, 0.085f);
-    g.sy = std::clamp(std::sqrt(vy), 0.090f, 0.220f);
+    g.sx = std::clamp(std::sqrt(vx), 0.048f, 0.085f);
+    g.sy = std::clamp(std::sqrt(vy), 0.135f, 0.220f);
 }
 
 bool SpatialModel::loadCalibrationJson(const std::string& json_text) {
@@ -159,8 +159,8 @@ bool SpatialModel::loadCalibrationJson(const std::string& json_text) {
         if (n >= 4) {
             keys_[i].mx = std::clamp(vals[0], -0.04f, 0.04f);
             keys_[i].my = std::clamp(vals[1], -0.10f, 0.10f);
-            keys_[i].sx = std::clamp(vals[2], 0.025f, 0.095f);
-            keys_[i].sy = std::clamp(vals[3], 0.080f, 0.240f);
+            keys_[i].sx = std::clamp(vals[2], 0.048f, 0.095f);
+            keys_[i].sy = std::clamp(vals[3], 0.135f, 0.240f);
             if (n == 5) keys_[i].rho = std::clamp(vals[4], -0.7f, 0.7f);
             any = true;
         }

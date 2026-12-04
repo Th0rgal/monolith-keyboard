@@ -21,7 +21,7 @@ KEY_CENTERS: Dict[str, Tuple[float, float]] = {}
 for i, ch in enumerate(ROW0):
     KEY_CENTERS[ch] = ((i + 0.5) / 10.0, 1.0 / 6.0)
 for i, ch in enumerate(ROW1):
-    KEY_CENTERS[ch] = ((i + 1.0) / 10.0, 3.0 / 6.0)
+    KEY_CENTERS[ch] = ((i + 0.5) / 10.0, 3.0 / 6.0)
 for i, ch in enumerate(ROW2):
     KEY_CENTERS[ch] = ((i + 2.0) / 10.0, 5.0 / 6.0)
 
@@ -59,8 +59,8 @@ def fit_display_gaussians(touches_path: Path, display_id: int) -> Dict[str, List
         vx = (sum((p[0] - mx) ** 2 for p in pts) + prior_w * (0.052 ** 2)) / (n + prior_w)
         vy = (sum((p[1] - my) ** 2 for p in pts) + prior_w * (0.150 ** 2)) / (n + prior_w)
         cov = sum((p[0] - mx) * (p[1] - my) for p in pts) / (n + prior_w)
-        sx = max(0.030, min(0.085, math.sqrt(vx)))
-        sy = max(0.090, min(0.220, math.sqrt(vy)))
+        sx = max(0.048, min(0.085, math.sqrt(vx)))
+        sy = max(0.135, min(0.220, math.sqrt(vy)))
         rho = max(-0.65, min(0.65, cov / (sx * sy)))
         cal[ch] = [round(mx, 5), round(my, 5), round(sx, 5), round(sy, 5), round(rho, 4)]
     return cal

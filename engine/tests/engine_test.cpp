@@ -105,6 +105,47 @@ int main(int argc, char** argv) {
         auto d7 = eng.decideOnCommit(0, "UI", {}, "the new ");
         check(!d7.was_autocorrected && d7.commit_text == "UI",
               "Uppercase acronym 'UI' stays protected: UI -> " + d7.commit_text);
+
+        // Real-world Razr telemetry missed typos (2-edit neighbor slips, FR elisions, cross-lang false positives)
+        auto dr1 = eng.decideOnCommit(0, "gsut", {}, "il ");
+        check(dr1.was_autocorrected && dr1.commit_text == "faut",
+              "FR 4-char ed2 neighbor typo: gsut -> " + dr1.commit_text);
+
+        auto dr2 = eng.decideOnCommit(0, "qusnf", {}, "dis moi ");
+        check(dr2.was_autocorrected && dr2.commit_text == "quand",
+              "FR 5-char ed2 neighbor typo: qusnf -> " + dr2.commit_text);
+
+        auto dr3 = eng.decideOnCommit(0, "echsnhe", {}, "un bon ");
+        check(dr3.was_autocorrected && dr3.commit_text == "échange",
+              "FR ed2 + accent typo: echsnhe -> " + dr3.commit_text);
+
+        auto dr4 = eng.decideOnCommit(0, "j'espere", {}, "oui ");
+        check(dr4.was_autocorrected && dr4.commit_text == "j'espère",
+              "FR elision accent restore: j'espere -> " + dr4.commit_text);
+
+        auto dr5 = eng.decideOnCommit(0, "n'hesite", {}, "non ");
+        check(dr5.was_autocorrected && dr5.commit_text == "n'hésite",
+              "FR elision accent restore: n'hesite -> " + dr5.commit_text);
+
+        auto dr6 = eng.decideOnCommit(0, "l'interfsce", {}, "dans ");
+        check(dr6.was_autocorrected && dr6.commit_text == "l'interface",
+              "FR elision typo fix: l'interfsce -> " + dr6.commit_text);
+
+        auto dr7 = eng.decideOnCommit(0, "debut", {}, "depuis le ");
+        check(dr7.was_autocorrected && dr7.commit_text == "début",
+              "FR context accent over EN word: debut -> " + dr7.commit_text);
+
+        auto dr8 = eng.decideOnCommit(0, "maid", {}, "je veux bien ");
+        check(dr8.was_autocorrected && dr8.commit_text == "mais",
+              "FR cross-lang false-positive fix: maid -> " + dr8.commit_text);
+
+        auto dr9 = eng.decideOnCommit(0, "Dams", {}, "je suis ");
+        check(dr9.was_autocorrected && dr9.commit_text == "Dans",
+              "FR cross-lang false-positive fix: Dams -> " + dr9.commit_text);
+
+        auto dr10 = eng.decideOnCommit(0, "pad", {}, "ce n'est ");
+        check(dr10.was_autocorrected && dr10.commit_text == "pas",
+              "FR cross-lang false-positive fix: pad -> " + dr10.commit_text);
     }
 
     // 4. Subtlety / Anti-overcorrection: valid words, tech terms, code-switching, URLs, acronyms
