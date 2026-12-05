@@ -1,17 +1,36 @@
 package md.th0rgal.monolithkeyboard.ime
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.util.Size
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputConnection
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.inline.InlinePresentationSpec
+import androidx.autofill.inline.UiVersions
+import androidx.autofill.inline.common.ImageViewStyle
+import androidx.autofill.inline.common.TextViewStyle
+import androidx.autofill.inline.common.ViewStyle
+import androidx.autofill.inline.v1.InlineSuggestionUi
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,6 +55,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private lateinit var telemetry: TypingTelemetryDb
     private lateinit var prefs: SharedPreferences
     private var keyboardView: QwertyKeyboardView? = null
+    private var inlineStripScroll: HorizontalScrollView? = null
+    private var inlineStripContainer: LinearLayout? = null
+    private var inlineSuggestionsActive: Boolean = false
+    private val inlineResponseSeq = AtomicInteger(0)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -100,6 +123,39 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     override fun onCreateInputView(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val dp = resources.displayMetrics.density
+        val stripContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+        }
+        val stripScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (44 * dp).toInt()
+            )
+            addView(
+                stripContainer,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        inlineStripScroll = stripScroll
+        inlineStripContainer = stripContainer
+        root.addView(stripScroll)
+
         val view = QwertyKeyboardView(this, haptics, this)
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
@@ -116,7 +172,150 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             insets
         }
         keyboardView = view
-        return view
+        root.addView(
+            view,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return root
+    }
+
+    private fun isSystemDarkMode(): Boolean {
+        val uiModeMgr = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return when (uiModeMgr?.nightMode) {
+            UiModeManager.MODE_NIGHT_YES -> true
+            UiModeManager.MODE_NIGHT_NO -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+
+    private fun clearInlineSuggestions() {
+        inlineResponseSeq.incrementAndGet()
+        inlineSuggestionsActive = false
+        inlineStripContainer?.removeAllViews()
+        inlineStripScroll?.visibility = View.GONE
+        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
+        keyboardView?.setInputMode(currentInputMode, showBar = showBar)
+    }
+
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val dp = resources.displayMetrics.density
+        val isDark = isSystemDarkMode()
+        val chipBg = if (isDark) 0xFF312D2A.toInt() else 0xFFFFFFFF.toInt()
+        val titleFg = if (isDark) 0xFFF5F1EE.toInt() else 0xFF1E1B18.toInt()
+        val subFg = if (isDark) 0xFFA69E98.toInt() else 0xFF6B635C.toInt()
+
+        val chipDrawable = android.graphics.drawable.GradientDrawable().apply {
+            setColor(chipBg)
+            cornerRadius = 18f * dp
+            setStroke((1 * dp).toInt(), if (isDark) 0xFF47413D.toInt() else 0xFFDBD4CC.toInt())
+        }
+        val bgIcon = Icon.createWithData(ByteArray(0), 0, 0)
+        val stylesBuilder = UiVersions.newStylesBuilder()
+        val style = InlineSuggestionUi.newStyleBuilder()
+            .setSingleIconChipStyle(
+                ViewStyle.Builder()
+                    .setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
+                    .build()
+            )
+            .setChipStyle(
+                ViewStyle.Builder()
+                    .setPadding((12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+                    .build()
+            )
+            .setTitleStyle(
+                TextViewStyle.Builder()
+                    .setTextColor(titleFg)
+                    .setTextSize(13f)
+                    .build()
+            )
+            .setSubtitleStyle(
+                TextViewStyle.Builder()
+                    .setTextColor(subFg)
+                    .setTextSize(11f)
+                    .build()
+            )
+            .setStartIconStyle(
+                ImageViewStyle.Builder()
+                    .setLayoutMargin(0, 0, (6 * dp).toInt(), 0)
+                    .build()
+            )
+            .build()
+        stylesBuilder.addStyle(style)
+        // Keep chipDrawable referenced cleanly if needed in future; strip background provides clean surface
+        @Suppress("UNUSED_VARIABLE") val unused = chipDrawable
+        @Suppress("UNUSED_VARIABLE") val unusedIcon = bgIcon
+
+        val minH = (34 * dp).toInt()
+        val maxH = (40 * dp).toInt()
+        val spec = InlinePresentationSpec.Builder(
+            Size((64 * dp).toInt(), minH),
+            Size((280 * dp).toInt(), maxH)
+        )
+            .setStyle(stylesBuilder.build())
+            .build()
+
+        return InlineSuggestionsRequest.Builder(listOf(spec))
+            .setMaxSuggestionCount(6)
+            .build()
+    }
+
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val suggestions = response.inlineSuggestions
+        val container = inlineStripContainer ?: return false
+        val scroll = inlineStripScroll ?: return false
+
+        val seq = inlineResponseSeq.incrementAndGet()
+        if (suggestions.isEmpty()) {
+            mainHandler.post {
+                if (inlineResponseSeq.get() == seq) clearInlineSuggestions()
+            }
+            return true
+        }
+
+        val dp = resources.displayMetrics.density
+        val isDark = isSystemDarkMode()
+        val stripBg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
+        val chipH = (36 * dp).toInt()
+
+        mainHandler.post {
+            if (inlineResponseSeq.get() != seq) return@post
+            container.removeAllViews()
+            scroll.setBackgroundColor(stripBg)
+            var added = 0
+            for (suggestion in suggestions) {
+                try {
+                    suggestion.inflate(
+                        this,
+                        Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH),
+                        mainExecutor
+                    ) { inlineView ->
+                        if (inlineView == null || inlineResponseSeq.get() != seq) return@inflate
+                        val lp = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            chipH
+                        ).apply {
+                            marginEnd = (8 * dp).toInt()
+                        }
+                        container.addView(inlineView, lp)
+                        if (added == 0) {
+                            inlineSuggestionsActive = true
+                            scroll.visibility = View.VISIBLE
+                            // Hide duplicate text suggestion bar while Bitwarden/Passkey chips occupy top strip
+                            keyboardView?.setInputMode(currentInputMode, showBar = false)
+                        }
+                        added++
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return true
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -157,6 +356,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
+        clearInlineSuggestions()
         val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
         keyboardView?.let { kv ->
             kv.updateProfile(profile)
@@ -177,6 +377,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     override fun onFinishInput() {
         super.onFinishInput()
         clearComposingState()
+        clearInlineSuggestions()
         pendingUndo = null
         if (committedWordsSinceSave >= 15) {
             committedWordsSinceSave = 0
