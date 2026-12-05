@@ -364,6 +364,8 @@ def main():
     ap.add_argument("--save-every", type=int, default=2500)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--llama-cpp-dir", type=Path, default=None)
+    ap.add_argument("--resume-from", type=Path, default=None, help="Existing HF checkpoint directory to skip pretraining and run personal fine-tuning directly")
+    ap.add_argument("--export-gguf", action="store_true", help="Export GGUF if --llama-cpp-dir or engine/third_party/llama.cpp is available")
     ap.add_argument("--personal-jsonl", type=Path, default=None, help="Optional personal_finetune.jsonl for gentle post-pretraining adaptation")
     ap.add_argument("--personal-epochs", type=int, default=3)
     ap.add_argument("--personal-lr", type=float, default=5e-5)
@@ -378,112 +380,121 @@ def main():
     hf_dir = args.out_dir / "hf_final"
     gguf_dir = args.out_dir / "gguf"
 
-    tokenizer = train_tokenizer(tok_dir, args.vocab_size, args.tokenizer_docs, args.seed)
-
-    config = LlamaConfig(
-        vocab_size=len(tokenizer),
-        hidden_size=args.hidden_size,
-        intermediate_size=args.intermediate_size,
-        num_hidden_layers=args.layers,
-        num_attention_heads=args.heads,
-        num_key_value_heads=args.kv_heads,
-        max_position_embeddings=args.seq_len,
-        rms_norm_eps=1e-5,
-        rope_theta=10000.0,
-        tie_word_embeddings=True,
-        bos_token_id=tokenizer.bos_token_id,
-        eos_token_id=tokenizer.eos_token_id,
-        pad_token_id=tokenizer.pad_token_id,
-        attention_bias=False,
-        mlp_bias=False,
-    )
-    model = LlamaForCausalLM(config).to(device)
-    n_params = sum(p.numel() for p in model.parameters())
-    print(f"[model] Monolith Bilingual FR/EN Llama: {n_params / 1e6:.2f}M params", flush=True)
-
-    if device.type == "cuda":
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        try:
-            compiled_model = torch.compile(model)
-        except Exception as e:
-            print(f"[model] torch.compile skipped: {e}", flush=True)
-            compiled_model = model
-    else:
-        compiled_model = model
-
     tokens_per_step = args.batch_size * args.seq_len * args.grad_accum
-    total_steps = max(1, args.total_tokens // tokens_per_step)
-    print(f"[train] total_tokens={args.total_tokens:,} tokens_per_step={tokens_per_step:,} total_steps={total_steps:,}", flush=True)
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=args.lr,
-        betas=(0.9, 0.95),
-        weight_decay=0.1,
-        fused=(device.type == "cuda"),
-    )
-
-    def get_lr(step: int) -> float:
-        if step < args.warmup_steps:
-            return args.lr * (step + 1) / max(1, args.warmup_steps)
-        progress = min(1.0, (step - args.warmup_steps) / max(1, total_steps - args.warmup_steps))
-        return args.min_lr + 0.5 * (args.lr - args.min_lr) * (1.0 + math.cos(math.pi * progress))
-
-    gen = token_batch_generator(tokenizer, args.seq_len, args.batch_size, args.seed, args.total_tokens + tokens_per_step * 4)
-
-    t0 = time.time()
-    running_loss = 0.0
-    log_every = 100
+    total_steps = 0
     metrics_log = []
 
-    model.train()
-    for step in range(1, total_steps + 1):
-        lr = get_lr(step)
-        for pg in optimizer.param_groups:
-            pg["lr"] = lr
+    if args.resume_from and args.resume_from.is_dir():
+        print(f"[resume] Loading base checkpoint from {args.resume_from} (skipping pretraining)...", flush=True)
+        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(args.resume_from))
+        model = LlamaForCausalLM.from_pretrained(str(args.resume_from)).to(device)
+        n_params = sum(p.numel() for p in model.parameters())
+        print(f"[model] Loaded Monolith Bilingual FR/EN Llama: {n_params / 1e6:.2f}M params", flush=True)
+    else:
+        tokenizer = train_tokenizer(tok_dir, args.vocab_size, args.tokenizer_docs, args.seed)
 
-        optimizer.zero_grad(set_to_none=True)
-        step_loss = 0.0
-        for _ in range(args.grad_accum):
-            batch = next(gen).to(device, non_blocking=True)
-            x = batch[:, :-1]
-            y = batch[:, 1:]
-            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=(device.type == "cuda")):
-                out = compiled_model(input_ids=x)
-                loss = F.cross_entropy(out.logits.reshape(-1, out.logits.size(-1)), y.reshape(-1)) / args.grad_accum
-            loss.backward()
-            step_loss += loss.item()
+        config = LlamaConfig(
+            vocab_size=len(tokenizer),
+            hidden_size=args.hidden_size,
+            intermediate_size=args.intermediate_size,
+            num_hidden_layers=args.layers,
+            num_attention_heads=args.heads,
+            num_key_value_heads=args.kv_heads,
+            max_position_embeddings=args.seq_len,
+            rms_norm_eps=1e-5,
+            rope_theta=10000.0,
+            tie_word_embeddings=True,
+            bos_token_id=tokenizer.bos_token_id,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.pad_token_id,
+            attention_bias=False,
+            mlp_bias=False,
+        )
+        model = LlamaForCausalLM(config).to(device)
+        n_params = sum(p.numel() for p in model.parameters())
+        print(f"[model] Monolith Bilingual FR/EN Llama: {n_params / 1e6:.2f}M params", flush=True)
 
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        optimizer.step()
-        running_loss += step_loss
+        if device.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            try:
+                compiled_model = torch.compile(model)
+            except Exception as e:
+                print(f"[model] torch.compile skipped: {e}", flush=True)
+                compiled_model = model
+        else:
+            compiled_model = model
 
-        if step % log_every == 0 or step == 1 or step == total_steps:
-            elapsed = time.time() - t0
-            toks_done = step * tokens_per_step
-            tps = toks_done / max(elapsed, 1e-6)
-            avg_loss = running_loss / (1 if step == 1 else (step % log_every or log_every))
-            running_loss = 0.0
-            ppl = math.exp(min(avg_loss, 20.0))
-            eta_min = (total_steps - step) * tokens_per_step / max(tps, 1.0) / 60.0
-            print(
-                f"[step {step:>6}/{total_steps}] loss={avg_loss:.4f} ppl={ppl:.2f} lr={lr:.2e} "
-                f"tok/s={tps:,.0f} tokens={toks_done/1e6:.1f}M ETA={eta_min:.1f}m",
-                flush=True,
-            )
+        total_steps = max(1, args.total_tokens // tokens_per_step)
+        print(f"[train] total_tokens={args.total_tokens:,} tokens_per_step={tokens_per_step:,} total_steps={total_steps:,}", flush=True)
 
-        if step % args.eval_every == 0 or step == total_steps:
-            res = evaluate_bilingual_sanity(model, tokenizer, device)
-            print(f"[eval step={step}] sanity_acc={res['correct']}/{res['total']} ({res['accuracy']*100:.1f}%)", flush=True)
-            metrics_log.append({"step": step, "tokens": step * tokens_per_step, "sanity_acc": res["accuracy"]})
+        optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=args.lr,
+            betas=(0.9, 0.95),
+            weight_decay=0.1,
+            fused=(device.type == "cuda"),
+        )
 
-        if step % args.save_every == 0 and step < total_steps:
-            ckpt = args.out_dir / f"ckpt_{step}"
-            ckpt.mkdir(parents=True, exist_ok=True)
-            model.save_pretrained(str(ckpt))
-            tokenizer.save_pretrained(str(ckpt))
-            print(f"[ckpt] Saved checkpoint {ckpt}", flush=True)
+        def get_lr(step: int) -> float:
+            if step < args.warmup_steps:
+                return args.lr * (step + 1) / max(1, args.warmup_steps)
+            progress = min(1.0, (step - args.warmup_steps) / max(1, total_steps - args.warmup_steps))
+            return args.min_lr + 0.5 * (args.lr - args.min_lr) * (1.0 + math.cos(math.pi * progress))
+
+        gen = token_batch_generator(tokenizer, args.seq_len, args.batch_size, args.seed, args.total_tokens + tokens_per_step * 4)
+
+        t0 = time.time()
+        running_loss = 0.0
+        log_every = 100
+
+        model.train()
+        for step in range(1, total_steps + 1):
+            lr = get_lr(step)
+            for pg in optimizer.param_groups:
+                pg["lr"] = lr
+
+            optimizer.zero_grad(set_to_none=True)
+            step_loss = 0.0
+            for _ in range(args.grad_accum):
+                batch = next(gen).to(device, non_blocking=True)
+                x = batch[:, :-1]
+                y = batch[:, 1:]
+                with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16 if use_bf16 else torch.float16, enabled=(device.type == "cuda")):
+                    out = compiled_model(input_ids=x)
+                    loss = F.cross_entropy(out.logits.reshape(-1, out.logits.size(-1)), y.reshape(-1)) / args.grad_accum
+                loss.backward()
+                step_loss += loss.item()
+
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            running_loss += step_loss
+
+            if step % log_every == 0 or step == 1 or step == total_steps:
+                elapsed = time.time() - t0
+                toks_done = step * tokens_per_step
+                tps = toks_done / max(elapsed, 1e-6)
+                avg_loss = running_loss / (1 if step == 1 else (step % log_every or log_every))
+                running_loss = 0.0
+                ppl = math.exp(min(avg_loss, 20.0))
+                eta_min = (total_steps - step) * tokens_per_step / max(tps, 1.0) / 60.0
+                print(
+                    f"[step {step:>6}/{total_steps}] loss={avg_loss:.4f} ppl={ppl:.2f} lr={lr:.2e} "
+                    f"tok/s={tps:,.0f} tokens={toks_done/1e6:.1f}M ETA={eta_min:.1f}m",
+                    flush=True,
+                )
+
+            if step % args.eval_every == 0 or step == total_steps:
+                res = evaluate_bilingual_sanity(model, tokenizer, device)
+                print(f"[eval step={step}] sanity_acc={res['correct']}/{res['total']} ({res['accuracy']*100:.1f}%)", flush=True)
+                metrics_log.append({"step": step, "tokens": step * tokens_per_step, "sanity_acc": res["accuracy"]})
+
+            if step % args.save_every == 0 and step < total_steps:
+                ckpt = args.out_dir / f"ckpt_{step}"
+                ckpt.mkdir(parents=True, exist_ok=True)
+                model.save_pretrained(str(ckpt))
+                tokenizer.save_pretrained(str(ckpt))
+                print(f"[ckpt] Saved checkpoint {ckpt}", flush=True)
 
     if args.personal_jsonl and args.personal_jsonl.exists():
         raw_texts = []
@@ -546,8 +557,13 @@ def main():
     )
     print(f"[done] Saved final HF model to {hf_dir}. Final eval: {final_eval['correct']}/{final_eval['total']}", flush=True)
 
-    if args.llama_cpp_dir and args.llama_cpp_dir.exists():
-        export_to_gguf(hf_dir, gguf_dir, args.llama_cpp_dir)
+    llama_dir = args.llama_cpp_dir
+    if llama_dir is None and args.export_gguf:
+        default_llama = Path(__file__).resolve().parents[1] / "engine" / "third_party" / "llama.cpp"
+        if default_llama.is_dir():
+            llama_dir = default_llama
+    if llama_dir and llama_dir.exists():
+        export_to_gguf(hf_dir, gguf_dir, llama_dir)
 
 
 if __name__ == "__main__":
