@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.engine.TouchSample
 import md.th0rgal.monolithkeyboard.telemetry.PrivacyGuard
+import md.th0rgal.monolithkeyboard.telemetry.SparkSyncWorker
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 
 /**
@@ -38,8 +39,15 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        mainHandler.post { applyPreferences() }
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == SparkSyncWorker.KEY_ARTIFACTS_REVISION) {
+            scope.launch(Dispatchers.IO) {
+                engine.hotReloadArtifacts(applicationContext)
+                mainHandler.post { updateSpacebarBadge() }
+            }
+        } else {
+            mainHandler.post { applyPreferences() }
+        }
     }
 
     private var currentDisplayId: Int = 0
@@ -79,6 +87,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             engine.initializeAssets(applicationContext)
             mainHandler.post { updateSpacebarBadge() }
         }
+        SparkSyncWorker.scheduleNightly(applicationContext)
     }
 
     override fun onDestroy() {

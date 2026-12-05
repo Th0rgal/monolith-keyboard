@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -258,6 +259,80 @@ class TypingTelemetryDb(context: Context) :
             }
         }
         return touchesFile to corrFile
+    }
+
+    data class IncrementalBatch(
+        val touches: JSONArray,
+        val maxTouchId: Long,
+        val corrections: JSONArray,
+        val maxCorrectionId: Long,
+        val vocab: JSONArray
+    )
+
+    fun readUnsyncedBatch(afterTouchId: Long, afterCorrId: Long, limit: Int = 500): IncrementalBatch {
+        val db = readableDatabase
+        val touches = JSONArray()
+        var maxT = afterTouchId
+        db.rawQuery(
+            "SELECT id,ts_ms,display_id,raw_key,committed_char,norm_x,norm_y,dt_ms FROM touch_events WHERE id > ? ORDER BY id ASC LIMIT ?",
+            arrayOf(afterTouchId.toString(), limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                if (id > maxT) maxT = id
+                touches.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("ts_ms", c.getLong(1))
+                        .put("display_id", c.getInt(2))
+                        .put("raw_key", c.getString(3))
+                        .put("committed_char", c.getString(4))
+                        .put("norm_x", c.getDouble(5))
+                        .put("norm_y", c.getDouble(6))
+                        .put("dt_ms", c.getInt(7))
+                )
+            }
+        }
+
+        val corrs = JSONArray()
+        var maxC = afterCorrId
+        db.rawQuery(
+            "SELECT id,ts_ms,display_id,app_category,context_prev,raw_typed,proposed,final_word,outcome,is_accent,confidence FROM correction_events WHERE id > ? ORDER BY id ASC LIMIT ?",
+            arrayOf(afterCorrId.toString(), limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                if (id > maxC) maxC = id
+                corrs.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("ts_ms", c.getLong(1))
+                        .put("display_id", c.getInt(2))
+                        .put("app_category", c.getString(3))
+                        .put("context_prev", c.getString(4))
+                        .put("raw_typed", c.getString(5))
+                        .put("proposed", c.getString(6))
+                        .put("final_word", c.getString(7))
+                        .put("outcome", c.getString(8))
+                        .put("is_accent", c.getInt(9) == 1)
+                        .put("confidence", c.getDouble(10))
+                )
+            }
+        }
+
+        val vocab = JSONArray()
+        db.rawQuery("SELECT word,count,source,updated_ms FROM personal_vocab ORDER BY count DESC LIMIT 500", null).use { c ->
+            while (c.moveToNext()) {
+                vocab.put(
+                    JSONObject()
+                        .put("word", c.getString(0))
+                        .put("count", c.getInt(1))
+                        .put("source", c.getString(2))
+                        .put("updated_ms", c.getLong(3))
+                )
+            }
+        }
+        return IncrementalBatch(touches, maxT, corrs, maxC, vocab)
     }
 
     fun wipeAll() {

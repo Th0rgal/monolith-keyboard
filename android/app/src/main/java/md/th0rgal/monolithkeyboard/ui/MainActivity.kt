@@ -1,7 +1,10 @@
 package md.th0rgal.monolithkeyboard.ui
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.text.InputType
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -22,6 +25,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import md.th0rgal.monolithkeyboard.ime.HapticFeedback
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
+import md.th0rgal.monolithkeyboard.telemetry.SparkSyncWorker
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 import java.io.File
 
@@ -38,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statsView: TextView
     private lateinit var modelStatusView: TextView
     private lateinit var recentView: TextView
+    private lateinit var syncStatusView: TextView
     private lateinit var scratchpad: EditText
     private lateinit var doubleTapDetector: GestureDetector
 
@@ -61,8 +66,13 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
+        val uiModeMgr = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isDark = when (uiModeMgr?.nightMode) {
+            UiModeManager.MODE_NIGHT_YES -> true
+            UiModeManager.MODE_NIGHT_NO -> false
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
 
         // Self-contained Subtle Warm Stone Light & Dark palette (no system RRO dependency)
         val bg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
@@ -368,6 +378,73 @@ class MainActivity : AppCompatActivity() {
             addView(recentView)
         })
 
+        // Nightly DGX Spark Auto-Retrain Sync Card
+        col.addView(card().apply {
+            addView(TextView(this@MainActivity).apply {
+                text = "Auto-retrain nocturne (DGX Spark)"
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(fg)
+            })
+            syncStatusView = TextView(this@MainActivity).apply {
+                textSize = 12.5f
+                setTextColor(muted)
+                setPadding(0, px(4), 0, px(8))
+            }
+            addView(syncStatusView)
+
+            val syncRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            syncRow.addView(TextView(this@MainActivity).apply {
+                text = "Sync auto chaque nuit (Wi-Fi + en charge)"
+                textSize = 13.5f
+                setTextColor(fg)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            syncRow.addView(Switch(this@MainActivity).apply {
+                isChecked = prefs.getBoolean(SparkSyncWorker.KEY_SPARK_SYNC_ENABLED, true)
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(SparkSyncWorker.KEY_SPARK_SYNC_ENABLED, checked).apply()
+                    if (checked) SparkSyncWorker.scheduleNightly(applicationContext)
+                }
+            })
+            addView(syncRow)
+
+            val urlInput = EditText(this@MainActivity).apply {
+                hint = SparkSyncWorker.DEFAULT_SPARK_URL
+                setText(prefs.getString(SparkSyncWorker.KEY_SPARK_URL, SparkSyncWorker.DEFAULT_SPARK_URL))
+                setTextColor(fg)
+                setHintTextColor(muted)
+                textSize = 13f
+                isSingleLine = true
+            }
+            addView(urlInput)
+
+            val tokenInput = EditText(this@MainActivity).apply {
+                hint = "Spark Memory API token (Bearer)"
+                setText(prefs.getString(SparkSyncWorker.KEY_SPARK_TOKEN, ""))
+                setTextColor(fg)
+                setHintTextColor(muted)
+                textSize = 13f
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            addView(tokenInput)
+
+            addView(makeButton("Enregistrer & synchroniser maintenant", primary = true) {
+                prefs.edit()
+                    .putString(SparkSyncWorker.KEY_SPARK_URL, urlInput.text.toString().trim().ifEmpty { SparkSyncWorker.DEFAULT_SPARK_URL })
+                    .putString(SparkSyncWorker.KEY_SPARK_TOKEN, tokenInput.text.toString().trim())
+                    .apply()
+                SparkSyncWorker.scheduleNightly(applicationContext)
+                SparkSyncWorker.runNow(applicationContext)
+                Toast.makeText(this@MainActivity, "Sync DGX Spark lancée en arrière-plan.", Toast.LENGTH_SHORT).show()
+                refreshStats()
+            })
+        })
+
         setContentView(root)
         refreshStats()
     }
@@ -415,6 +492,14 @@ class MainActivity : AppCompatActivity() {
                 "(✓ ${st.acceptedCount} / ↩ ${st.revertedCount}) · Vocab appris : ${st.personalVocabCount}"
 
         val recent = telemetry.getRecentCorrections(10)
+        val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
+        val syncStatus = prefs.getString(SparkSyncWorker.KEY_LAST_SYNC_STATUS, "") ?: ""
+        val hasToken = !prefs.getString(SparkSyncWorker.KEY_SPARK_TOKEN, "").isNullOrBlank()
+        syncStatusView.text = when {
+            syncStatus.isNotBlank() -> "Dernière sync : $syncStatus"
+            hasToken -> "Prêt · sync automatique chaque nuit (Wi-Fi + en charge)"
+            else -> "Renseigne ton token Spark Memory pour activer la sync nocturne"
+        }
         recentView.text = if (recent.isEmpty()) {
             "Dernières corrections : aucune pour le moment."
         } else {

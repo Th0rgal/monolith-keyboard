@@ -103,6 +103,38 @@ class NativeEngine {
         return ok
     }
 
+    /**
+     * Hot-reloads updated calibration, personal dictionary, shortcuts, and GGUF model
+     * downloaded by SparkSyncWorker without restarting the IME service.
+     */
+    fun hotReloadArtifacts(context: Context) {
+        if (ptr == 0L) return
+        val filesDir = context.filesDir
+        val personalFile = File(filesDir, "personal_lexicon.tsv")
+        if (personalFile.exists()) {
+            val n = nativeLoadPersonalDict(ptr, personalFile.absolutePath)
+            Log.i(TAG, "Hot-reloaded personal dictionary: $n words")
+        }
+        val shortcutsFile = File(filesDir, "shortcuts.tsv")
+        if (shortcutsFile.exists()) {
+            val n = nativeLoadShortcuts(ptr, shortcutsFile.absolutePath)
+            Log.i(TAG, "Hot-reloaded shortcuts: $n entries")
+        }
+        for (displayId in intArrayOf(0, 1)) {
+            val calFile = File(filesDir, "spatial_cal_d$displayId.json")
+            if (calFile.exists()) {
+                nativeLoadCalibration(ptr, displayId, calFile.readText())
+            }
+        }
+        val userGguf = File(filesDir, "monolith-bilingual-fr-en.gguf")
+        if (userGguf.exists() && userGguf.length() > 1_000_000L) {
+            val ok = nativeLoadModel(ptr, userGguf.absolutePath, 4)
+            modelLoaded = ok
+            if (ok) modelPathLoaded = userGguf.absolutePath
+            Log.i(TAG, "Hot-reloaded GGUF LM (${userGguf.length() / (1024 * 1024)} MiB): ok=$ok")
+        }
+    }
+
     fun reloadPersonalDict(path: String): Int {
         if (ptr == 0L) return 0
         return nativeLoadPersonalDict(ptr, path)
