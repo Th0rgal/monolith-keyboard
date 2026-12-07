@@ -58,6 +58,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var inlineStripScroll: HorizontalScrollView? = null
     private var inlineStripContainer: LinearLayout? = null
     private var inlineSuggestionsActive: Boolean = false
+    private var pendingInlineResponse: InlineSuggestionsResponse? = null
+    private var lastInlineFieldKey: String? = null
     private val inlineResponseSeq = AtomicInteger(0)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -142,7 +144,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (44 * dp).toInt()
+                (46 * dp).toInt()
             )
             addView(
                 stripContainer,
@@ -179,6 +181,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
+        pendingInlineResponse?.let { queued ->
+            pendingInlineResponse = null
+            renderInlineSuggestionsResponse(queued)
+        }
         return root
     }
 
@@ -195,10 +201,16 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private fun clearInlineSuggestions() {
         inlineResponseSeq.incrementAndGet()
         inlineSuggestionsActive = false
+        pendingInlineResponse = null
         inlineStripContainer?.removeAllViews()
         inlineStripScroll?.visibility = View.GONE
         val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
         keyboardView?.setInputMode(currentInputMode, showBar = showBar)
+    }
+
+    private fun fieldKeyFor(attribute: EditorInfo?): String? {
+        if (attribute == null) return null
+        return "${attribute.packageName}|${attribute.fieldId}|${attribute.inputType}|${attribute.imeOptions}"
     }
 
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
@@ -250,22 +262,31 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         @Suppress("UNUSED_VARIABLE") val unused = chipDrawable
         @Suppress("UNUSED_VARIABLE") val unusedIcon = bgIcon
 
-        val minH = (34 * dp).toInt()
-        val maxH = (40 * dp).toInt()
+        val minH = (32 * dp).toInt()
+        val maxH = (44 * dp).toInt()
+        val maxW = resources.displayMetrics.widthPixels.coerceAtLeast((320 * dp).toInt())
         val spec = InlinePresentationSpec.Builder(
-            Size((64 * dp).toInt(), minH),
-            Size((280 * dp).toInt(), maxH)
+            Size((32 * dp).toInt(), minH),
+            Size(maxW, maxH)
         )
             .setStyle(stylesBuilder.build())
             .build()
 
         return InlineSuggestionsRequest.Builder(listOf(spec))
-            .setMaxSuggestionCount(6)
+            .setMaxSuggestionCount(InlineSuggestionsRequest.SUGGESTION_COUNT_UNLIMITED)
             .build()
     }
 
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        if (inlineStripContainer == null || inlineStripScroll == null) {
+            pendingInlineResponse = response
+            return true
+        }
+        return renderInlineSuggestionsResponse(response)
+    }
+
+    private fun renderInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
         val suggestions = response.inlineSuggestions
         val container = inlineStripContainer ?: return false
         val scroll = inlineStripScroll ?: return false
@@ -281,7 +302,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val dp = resources.displayMetrics.density
         val isDark = isSystemDarkMode()
         val stripBg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
-        val chipH = (36 * dp).toInt()
+        val chipH = (38 * dp).toInt()
 
         mainHandler.post {
             if (inlineResponseSeq.get() != seq) return@post
@@ -320,12 +341,16 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        configureForEditorInfo(attribute)
+        val nextKey = fieldKeyFor(attribute)
+        val shouldClearInline = !restarting && nextKey != lastInlineFieldKey
+        lastInlineFieldKey = nextKey
+        configureForEditorInfo(attribute, clearInline = shouldClearInline)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        configureForEditorInfo(info)
+        // Never wipe Bitwarden/Passkey inline suggestions when the input view opens or rebinds
+        configureForEditorInfo(info, clearInline = false)
     }
 
     override fun onUpdateSelection(
@@ -343,7 +368,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         }
     }
 
-    private fun configureForEditorInfo(attribute: EditorInfo?) {
+    private fun configureForEditorInfo(attribute: EditorInfo?, clearInline: Boolean = false) {
         currentInputMode = InputFieldPolicy.resolveInputMode(attribute)
         applyPreferences()
         clearComposingState()
@@ -356,8 +381,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
-        clearInlineSuggestions()
-        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
+        if (clearInline) {
+            clearInlineSuggestions()
+        }
+        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) &&
+            autocorrectEnabled &&
+            !inlineSuggestionsActive
         keyboardView?.let { kv ->
             kv.updateProfile(profile)
             kv.setInputMode(currentInputMode, showBar = showBar)
@@ -376,6 +405,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        lastInlineFieldKey = null
         clearComposingState()
         clearInlineSuggestions()
         pendingUndo = null
