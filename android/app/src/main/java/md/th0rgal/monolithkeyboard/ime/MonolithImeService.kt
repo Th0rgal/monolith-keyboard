@@ -1,6 +1,8 @@
 package md.th0rgal.monolithkeyboard.ime
 
 import android.app.UiModeManager
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -99,6 +101,19 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var lastSpaceMs: Long = 0L
     private var committedWordsSinceSave: Int = 0
 
+    // iOS-style Smart Paste + Contextual Selection + Bulk-Delete Undo state
+    private var clipboardManager: ClipboardManager? = null
+    private var recentClipText: String? = null
+    private var recentClipSensitive: Boolean = false
+    private var recentClipMs: Long = 0L
+    private var recentClipConsumed: Boolean = false
+    private var hasActiveSelection: Boolean = false
+    private var pendingBulkUndoText: String? = null
+
+    private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        refreshClipboardCache(forceFresh = true)
+    }
+
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -107,6 +122,13 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         engine = NativeEngine()
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
         applyPreferences()
+
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        try {
+            clipboardManager?.addPrimaryClipChangedListener(clipChangedListener)
+        } catch (_: Throwable) {
+        }
+        refreshClipboardCache(forceFresh = false)
 
         scope.launch {
             engine.initializeAssets(applicationContext)
@@ -117,6 +139,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onDestroy() {
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        try {
+            clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
+        } catch (_: Throwable) {
+        }
         saveCalibrationAsync()
         scope.cancel()
         engine.destroy()
@@ -204,8 +230,64 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         pendingInlineResponse = null
         inlineStripContainer?.removeAllViews()
         inlineStripScroll?.visibility = View.GONE
-        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
-        keyboardView?.setInputMode(currentInputMode, showBar = showBar)
+        refreshTopBarState()
+    }
+
+    private fun refreshClipboardCache(forceFresh: Boolean) {
+        try {
+            val cm = clipboardManager ?: return
+            val clip = cm.primaryClip ?: return
+            if (clip.itemCount <= 0) return
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+            if (text.isEmpty() || text.length > 4000) return
+            val isSensitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+            } else {
+                false
+            }
+            val changed = (text != recentClipText) || forceFresh
+            if (changed) {
+                recentClipText = text
+                recentClipSensitive = isSensitive
+                recentClipMs = System.currentTimeMillis()
+                recentClipConsumed = false
+            }
+            mainHandler.post { refreshTopBarState() }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun activeSmartPasteLabel(): String? {
+        if (recentClipConsumed || composing.isNotEmpty() || hasActiveSelection) return null
+        val text = recentClipText ?: return null
+        if (System.currentTimeMillis() - recentClipMs > 120_000L) return null
+        if (recentClipSensitive) return "Paste ••••••"
+        val singleLine = text.replace(Regex("\\s+"), " ").trim()
+        val preview = if (singleLine.length > 22) singleLine.take(21) + "…" else singleLine
+        return "Paste \"$preview\""
+    }
+
+    private fun activeUndoEditLabel(): String? {
+        val bulk = pendingBulkUndoText?.trim().orEmpty()
+        if (bulk.isEmpty() || hasActiveSelection) return null
+        val preview = if (bulk.length > 18) bulk.take(17) + "…" else bulk
+        return "Undo \"$preview\""
+    }
+
+    private fun shouldShowTopBar(): Boolean {
+        if (inlineSuggestionsActive) return false
+        if (hasActiveSelection) return true
+        if (activeUndoEditLabel() != null) return true
+        if (activeSmartPasteLabel() != null) return true
+        return (currentInputMode == InputFieldPolicy.InputMode.TEXT) && autocorrectEnabled
+    }
+
+    private fun refreshTopBarState() {
+        val kv = keyboardView ?: return
+        kv.setHasActiveSelection(hasActiveSelection)
+        kv.setUndoEditLabel(activeUndoEditLabel())
+        kv.setSmartPasteLabel(activeSmartPasteLabel())
+        kv.setInputMode(currentInputMode, showBar = shouldShowTopBar())
     }
 
     private fun fieldKeyFor(attribute: EditorInfo?): String? {
@@ -359,6 +441,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val nowSelected = (newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd)
+        if (nowSelected != hasActiveSelection) {
+            hasActiveSelection = nowSelected
+            refreshTopBarState()
+        }
         if (composing.isNotEmpty() && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
             currentInputConnection?.finishComposingText()
             clearComposingState()
@@ -373,6 +460,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         applyPreferences()
         clearComposingState()
         pendingUndo = null
+        pendingBulkUndoText = null
+        hasActiveSelection = attribute != null &&
+            attribute.initialSelStart >= 0 &&
+            attribute.initialSelEnd >= 0 &&
+            attribute.initialSelStart != attribute.initialSelEnd
 
         loggingAllowed = PrivacyGuard.isSafeToLog(attribute) && prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
         appCategory = PrivacyGuard.categorizePackage(attribute?.packageName)
@@ -384,16 +476,18 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (clearInline) {
             clearInlineSuggestions()
         }
-        val showBar = (currentInputMode == InputFieldPolicy.InputMode.TEXT) &&
-            autocorrectEnabled &&
-            !inlineSuggestionsActive
+        refreshClipboardCache(forceFresh = false)
+        val showBar = shouldShowTopBar()
         keyboardView?.let { kv ->
             kv.updateProfile(profile)
+            kv.setHasActiveSelection(hasActiveSelection)
+            kv.setUndoEditLabel(activeUndoEditLabel())
+            kv.setSmartPasteLabel(activeSmartPasteLabel())
             kv.setInputMode(currentInputMode, showBar = showBar)
             kv.setEnterLabel(enterLabelFor(attribute))
             updateSpacebarBadge()
             updateAutoCapitalization(attribute, resetCapsLock = true)
-            if (showBar) {
+            if (showBar && currentInputMode == InputFieldPolicy.InputMode.TEXT && autocorrectEnabled) {
                 val ctx = getContextBeforeCursor()
                 val next = engine.predictNextWords(ctx, 3)
                 kv.setSuggestions(next, highlightCenter = false)
@@ -406,6 +500,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     override fun onFinishInput() {
         super.onFinishInput()
         lastInlineFieldKey = null
+        hasActiveSelection = false
+        pendingBulkUndoText = null
         clearComposingState()
         clearInlineSuggestions()
         pendingUndo = null
@@ -526,6 +622,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     override fun onLetterTap(char: Char, normX: Float, normY: Float, dtMs: Int) {
         val ic = currentInputConnection ?: return
         flushPendingUndoAsAccepted()
+        if (pendingBulkUndoText != null || !recentClipConsumed) {
+            pendingBulkUndoText = null
+            recentClipConsumed = true
+            refreshTopBarState()
+        }
         lastSpaceMs = 0L
 
         composing.append(char)
@@ -537,6 +638,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     override fun onDirectText(text: String) {
         val ic = currentInputConnection ?: return
         flushPendingUndoAsAccepted()
+        if (pendingBulkUndoText != null || !recentClipConsumed) {
+            pendingBulkUndoText = null
+            recentClipConsumed = true
+            refreshTopBarState()
+        }
         lastSpaceMs = 0L
 
         val isWordChar = text.length == 1 && (text[0].isLetter() || text[0] == '\'')
@@ -736,9 +842,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val ic = currentInputConnection ?: return
         pendingUndo = null
         if (composing.isNotEmpty()) {
+            val removed = composing.toString()
             clearComposingState()
             ic.commitText("", 1)
+            pendingBulkUndoText = removed + (pendingBulkUndoText ?: "")
             keyboardView?.setSuggestions(emptyList(), highlightCenter = false)
+            refreshTopBarState()
             return
         }
         val before = ic.getTextBeforeCursor(48, 0)?.toString().orEmpty()
@@ -748,7 +857,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         while (i >= 0 && !before[i].isWhitespace()) i--
         val delCount = before.length - (i + 1)
         if (delCount > 0) {
+            val removed = before.substring(before.length - delCount)
             ic.deleteSurroundingText(delCount, 0)
+            pendingBulkUndoText = removed + (pendingBulkUndoText ?: "")
+            refreshTopBarState()
         }
         updateAutoCapitalization()
     }
@@ -774,17 +886,105 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         updateAutoCapitalization()
     }
 
-    override fun onMoveCursor(delta: Int) {
+    override fun onMoveCursor(dx: Int, dy: Int, selecting: Boolean) {
         val ic = currentInputConnection ?: return
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             clearComposingState()
         }
         pendingUndo = null
-        val keyCode = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        repeat(kotlin.math.abs(delta).coerceAtMost(8)) {
-            sendDownUpKeyEvents(keyCode)
+        pendingBulkUndoText = null
+
+        fun sendNavKey(keyCode: Int, count: Int) {
+            val steps = kotlin.math.abs(count).coerceAtMost(8)
+            if (steps == 0) return
+            if (!selecting) {
+                repeat(steps) { sendDownUpKeyEvents(keyCode) }
+            } else {
+                val now = android.os.SystemClock.uptimeMillis()
+                repeat(steps) {
+                    ic.sendKeyEvent(
+                        KeyEvent(
+                            now, now, KeyEvent.ACTION_DOWN, keyCode, 0,
+                            KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+                        )
+                    )
+                    ic.sendKeyEvent(
+                        KeyEvent(
+                            now, now, KeyEvent.ACTION_UP, keyCode, 0,
+                            KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+                        )
+                    )
+                }
+            }
         }
+
+        if (dx != 0) {
+            sendNavKey(if (dx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT, dx)
+        }
+        if (dy != 0) {
+            sendNavKey(if (dy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, dy)
+        }
+    }
+
+    override fun onEditAction(action: QwertyKeyboardView.EditAction) {
+        val ic = currentInputConnection ?: return
+        when (action) {
+            QwertyKeyboardView.EditAction.CUT -> {
+                val selected = ic.getSelectedText(0)?.toString()
+                if (ic.performContextMenuAction(android.R.id.cut)) {
+                    if (!selected.isNullOrEmpty()) pendingBulkUndoText = selected
+                    hasActiveSelection = false
+                    refreshTopBarState()
+                }
+            }
+            QwertyKeyboardView.EditAction.COPY -> {
+                ic.performContextMenuAction(android.R.id.copy)
+                hasActiveSelection = false
+                refreshClipboardCache(forceFresh = true)
+            }
+            QwertyKeyboardView.EditAction.PASTE -> {
+                if (!ic.performContextMenuAction(android.R.id.paste)) {
+                    recentClipText?.let { ic.commitText(it, 1) }
+                }
+                recentClipConsumed = true
+                hasActiveSelection = false
+                pendingBulkUndoText = null
+                refreshTopBarState()
+            }
+            QwertyKeyboardView.EditAction.SELECT_ALL -> {
+                if (composing.isNotEmpty()) {
+                    ic.finishComposingText()
+                    clearComposingState()
+                }
+                ic.performContextMenuAction(android.R.id.selectAll)
+                hasActiveSelection = true
+                refreshTopBarState()
+            }
+            QwertyKeyboardView.EditAction.UNDO_EDIT -> {
+                val restore = pendingBulkUndoText ?: return
+                pendingBulkUndoText = null
+                ic.commitText(restore, 1)
+                refreshTopBarState()
+                updateAutoCapitalization()
+            }
+        }
+    }
+
+    override fun onSmartPasteTap() {
+        val ic = currentInputConnection ?: return
+        val clip = recentClipText ?: return
+        if (composing.isNotEmpty()) {
+            ic.finishComposingText()
+            clearComposingState()
+        }
+        if (!ic.performContextMenuAction(android.R.id.paste)) {
+            ic.commitText(clip, 1)
+        }
+        recentClipConsumed = true
+        pendingBulkUndoText = null
+        refreshTopBarState()
+        updateAutoCapitalization()
     }
 
     override fun onSuggestionTap(index: Int, text: String) {

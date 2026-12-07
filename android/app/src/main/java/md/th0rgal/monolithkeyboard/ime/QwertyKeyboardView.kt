@@ -32,6 +32,8 @@ class QwertyKeyboardView(
     private val listener: Listener
 ) : View(context) {
 
+    enum class EditAction { CUT, COPY, PASTE, SELECT_ALL, UNDO_EDIT }
+
     interface Listener {
         fun onLetterTap(char: Char, normX: Float, normY: Float, dtMs: Int)
         fun onDirectText(text: String)
@@ -39,8 +41,10 @@ class QwertyKeyboardView(
         fun onBackspace()
         fun onDeleteWord()
         fun onEnter()
-        fun onMoveCursor(delta: Int)
+        fun onMoveCursor(dx: Int, dy: Int, selecting: Boolean)
         fun onSuggestionTap(index: Int, text: String)
+        fun onEditAction(action: EditAction)
+        fun onSmartPasteTap()
         fun onNextIme()
     }
 
@@ -139,14 +143,24 @@ class QwertyKeyboardView(
     private val accentPopupRect = RectF()
     private val accentItemRects = ArrayList<RectF>()
 
-    // Spacebar trackpad state
+    // Spacebar 2D trackpad + 2nd-finger selection state
     private var trackpadActive = false
+    private var trackpadSelecting = false
     private var trackpadPointerId = -1
     private var trackpadLastX = 0f
+    private var trackpadLastY = 0f
 
-    // Backspace repeat & swipe-left word-delete state
+    // Contextual top-bar modes (selection actions, smart paste pill, bulk-delete undo)
+    private var hasActiveSelection = false
+    private var smartPasteLabel: String? = null
+    private var undoEditLabel: String? = null
+    private val editActionRects = ArrayList<RectF>(4)
+    private val smartPasteRect = RectF()
+
+    // Backspace repeat & continuous swipe-left word-delete state
     private var backspacePointerId = -1
     private var backspaceStartX = 0f
+    private var backspaceLastStepX = 0f
     private var backspaceSwipedWord = false
     private var backspaceRepeating = false
 
@@ -250,6 +264,27 @@ class QwertyKeyboardView(
         suggestions = items.take(3)
         highlightCenterSuggestion = highlightCenter
         invalidate()
+    }
+
+    fun setHasActiveSelection(active: Boolean) {
+        if (hasActiveSelection != active) {
+            hasActiveSelection = active
+            invalidate()
+        }
+    }
+
+    fun setSmartPasteLabel(label: String?) {
+        if (smartPasteLabel != label) {
+            smartPasteLabel = label
+            invalidate()
+        }
+    }
+
+    fun setUndoEditLabel(label: String?) {
+        if (undoEditLabel != label) {
+            undoEditLabel = label
+            invalidate()
+        }
     }
 
     fun setStatusBadge(badge: String) {
@@ -757,16 +792,85 @@ class QwertyKeyboardView(
         fillPaint.color = pal.barBg
         canvas.drawRect(0f, 0f, width.toFloat(), barH, fillPaint)
 
-        // Subtle vertical separators between the 3 slots
+        suggestionPaint.textSize = sp(profile.suggestionTextSizeSp)
+        suggestionBoldPaint.textSize = sp(profile.suggestionTextSizeSp)
+
+        // 1. Trackpad mode banner
+        if (trackpadActive) {
+            val msg = if (trackpadSelecting) "SELECTING · DRAG TO EXTEND" else "TRACKPAD · TAP 2ND FINGER TO SELECT"
+            suggestionBoldPaint.color = if (trackpadSelecting) pal.accent else pal.hintText
+            suggestionBoldPaint.textSize = sp(11.5f)
+            val baseline = barH / 2f - (suggestionBoldPaint.descent() + suggestionBoldPaint.ascent()) / 2f
+            canvas.drawText(msg, width / 2f, baseline, suggestionBoldPaint)
+            return
+        }
+
+        // 2. Contextual Selection Edit Bar: Cut | Copy | Paste | All
+        if (hasActiveSelection) {
+            val labels = arrayOf("Cut", "Copy", "Paste", "All")
+            val slotW = width.toFloat() / labels.size
+            editActionRects.clear()
+            val divPad = dp(9f)
+            for (i in labels.indices) {
+                val r = RectF(i * slotW, 0f, (i + 1) * slotW, barH)
+                editActionRects.add(r)
+                if (i > 0) {
+                    fillPaint.color = pal.barDivider
+                    canvas.drawRect(r.left - dp(0.5f), divPad, r.left + dp(0.5f), barH - divPad, fillPaint)
+                }
+                val p = if (i == 1) suggestionBoldPaint else suggestionPaint
+                p.color = if (i == 1) pal.accent else pal.keyText
+                val baseline = r.centerY() - (p.descent() + p.ascent()) / 2f
+                canvas.drawText(labels[i], r.centerX(), baseline, p)
+            }
+            return
+        }
+
+        // 3. Bulk-delete / cut Undo chip
+        val undoLabel = undoEditLabel
+        if (undoLabel != null) {
+            val padH = dp(14f)
+            val padV = dp(5f)
+            val textW = suggestionBoldPaint.measureText(undoLabel)
+            val pillW = (textW + dp(28f)).coerceAtMost(width - padH * 2)
+            val cx = width / 2f
+            smartPasteRect.set(cx - pillW / 2f, padV, cx + pillW / 2f, barH - padV)
+            fillPaint.color = pal.keyBg
+            canvas.drawRoundRect(smartPasteRect, dp(16f), dp(16f), fillPaint)
+            strokePaint.color = pal.barDivider
+            canvas.drawRoundRect(smartPasteRect, dp(16f), dp(16f), strokePaint)
+            suggestionBoldPaint.color = pal.accent
+            val baseline = smartPasteRect.centerY() - (suggestionBoldPaint.descent() + suggestionBoldPaint.ascent()) / 2f
+            canvas.drawText(undoLabel, smartPasteRect.centerX(), baseline, suggestionBoldPaint)
+            return
+        }
+
+        // 4. 1-Tap Smart Paste Pill (when clipboard has a recent clip)
+        val pasteLabel = smartPasteLabel
+        if (pasteLabel != null) {
+            val padH = dp(14f)
+            val padV = dp(5f)
+            val textW = suggestionPaint.measureText(pasteLabel)
+            val pillW = (textW + dp(28f)).coerceAtMost(width - padH * 2)
+            val cx = width / 2f
+            smartPasteRect.set(cx - pillW / 2f, padV, cx + pillW / 2f, barH - padV)
+            fillPaint.color = pal.keyBg
+            canvas.drawRoundRect(smartPasteRect, dp(16f), dp(16f), fillPaint)
+            strokePaint.color = pal.barDivider
+            canvas.drawRoundRect(smartPasteRect, dp(16f), dp(16f), strokePaint)
+            suggestionPaint.color = pal.keyText
+            val baseline = smartPasteRect.centerY() - (suggestionPaint.descent() + suggestionPaint.ascent()) / 2f
+            canvas.drawText(pasteLabel, smartPasteRect.centerX(), baseline, suggestionPaint)
+            return
+        }
+
+        // 5. Normal 3-slot autocorrect / next-word suggestions
         fillPaint.color = pal.barDivider
         val divPad = dp(8f)
         if (suggestionRects.size == 3) {
             canvas.drawRect(suggestionRects[0].right - dp(0.5f), divPad, suggestionRects[0].right + dp(0.5f), barH - divPad, fillPaint)
             canvas.drawRect(suggestionRects[1].right - dp(0.5f), divPad, suggestionRects[1].right + dp(0.5f), barH - divPad, fillPaint)
         }
-
-        suggestionPaint.textSize = sp(profile.suggestionTextSizeSp)
-        suggestionBoldPaint.textSize = sp(profile.suggestionTextSizeSp)
 
         for (i in 0 until min(3, suggestions.size)) {
             val rect = suggestionRects[i]
@@ -906,8 +1010,46 @@ class QwertyKeyboardView(
 
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                // Suggestion bar tap?
+                // iOS 2nd-finger tap while in Spacebar Trackpad toggles selection mode!
+                if (trackpadActive && action == MotionEvent.ACTION_POINTER_DOWN && pid != trackpadPointerId) {
+                    trackpadSelecting = !trackpadSelecting
+                    haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
+                    invalidate()
+                    return true
+                }
+
+                // Top bar tap (Selection actions / Undo / Smart Paste / Suggestions)
                 if (showSuggestionBar && y < activeBarHeightPx() && action == MotionEvent.ACTION_DOWN) {
+                    if (hasActiveSelection && editActionRects.size == 4) {
+                        val actions = arrayOf(
+                            EditAction.CUT,
+                            EditAction.COPY,
+                            EditAction.PASTE,
+                            EditAction.SELECT_ALL
+                        )
+                        for (i in editActionRects.indices) {
+                            if (editActionRects[i].contains(x, y)) {
+                                haptics.trigger(HapticFeedback.Kind.LETTER)
+                                listener.onEditAction(actions[i])
+                                return true
+                            }
+                        }
+                        return true
+                    }
+                    if (undoEditLabel != null) {
+                        if (smartPasteRect.contains(x, y)) {
+                            haptics.trigger(HapticFeedback.Kind.LETTER)
+                            listener.onEditAction(EditAction.UNDO_EDIT)
+                        }
+                        return true
+                    }
+                    if (smartPasteLabel != null) {
+                        if (smartPasteRect.contains(x, y)) {
+                            haptics.trigger(HapticFeedback.Kind.LETTER)
+                            listener.onSmartPasteTap()
+                        }
+                        return true
+                    }
                     for (i in suggestionRects.indices) {
                         if (suggestionRects[i].contains(x, y) && i < suggestions.size) {
                             haptics.trigger(HapticFeedback.Kind.LETTER)
@@ -938,6 +1080,7 @@ class QwertyKeyboardView(
                     "BACKSPACE" -> {
                         backspacePointerId = pid
                         backspaceStartX = x
+                        backspaceLastStepX = x
                         backspaceSwipedWord = false
                         backspaceRepeating = false
                         haptics.trigger(HapticFeedback.Kind.BACKSPACE)
@@ -949,8 +1092,10 @@ class QwertyKeyboardView(
                             val r = Runnable {
                                 if (activePointers[pid]?.code == "SPACE") {
                                     trackpadActive = true
+                                    trackpadSelecting = false
                                     trackpadPointerId = pid
                                     trackpadLastX = x
+                                    trackpadLastY = y
                                     haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
                                     invalidate()
                                 }
@@ -1004,18 +1149,32 @@ class QwertyKeyboardView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                // 1. Trackpad cursor glide
+                // 1. 2D Trackpad cursor & selection glide (horizontal = chars, vertical = lines)
                 if (trackpadActive && trackpadPointerId != -1) {
                     val pi = event.findPointerIndex(trackpadPointerId)
                     if (pi >= 0) {
                         val cx = event.getX(pi)
+                        val cy = event.getY(pi)
                         val dx = cx - trackpadLastX
-                        val stepPx = dp(11f)
+                        val dy = cy - trackpadLastY
+                        val stepPx = dp(10f)
+                        val stepPy = dp(24f)
+                        var moved = false
+                        var stepsX = 0
+                        var stepsY = 0
                         if (abs(dx) >= stepPx) {
-                            val steps = (dx / stepPx).toInt()
-                            trackpadLastX += steps * stepPx
+                            stepsX = (dx / stepPx).toInt()
+                            trackpadLastX += stepsX * stepPx
+                            moved = true
+                        }
+                        if (abs(dy) >= stepPy) {
+                            stepsY = (dy / stepPy).toInt()
+                            trackpadLastY += stepsY * stepPy
+                            moved = true
+                        }
+                        if (moved) {
                             haptics.trigger(HapticFeedback.Kind.TRACKPAD_TICK)
-                            listener.onMoveCursor(steps)
+                            listener.onMoveCursor(stepsX, stepsY, trackpadSelecting)
                         }
                     }
                     return true
@@ -1044,15 +1203,22 @@ class QwertyKeyboardView(
                     return true
                 }
 
-                // 3. Backspace swipe-left to delete whole word
-                if (backspacePointerId != -1 && !backspaceSwipedWord) {
+                // 3. Backspace continuous swipe-left to delete words (with haptic per word)
+                if (backspacePointerId != -1) {
                     val pi = event.findPointerIndex(backspacePointerId)
                     if (pi >= 0) {
-                        val dx = event.getX(pi) - backspaceStartX
-                        if (dx < -dp(42f)) {
-                            backspaceSwipedWord = true
-                            handler.removeCallbacks(backspaceRepeatRunnable)
-                            haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
+                        val cx = event.getX(pi)
+                        if (!backspaceSwipedWord) {
+                            if (cx - backspaceStartX < -dp(36f)) {
+                                backspaceSwipedWord = true
+                                backspaceLastStepX = cx
+                                handler.removeCallbacks(backspaceRepeatRunnable)
+                                haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
+                                listener.onDeleteWord()
+                            }
+                        } else if (cx - backspaceLastStepX < -dp(28f)) {
+                            backspaceLastStepX = cx
+                            haptics.trigger(HapticFeedback.Kind.TRACKPAD_TICK)
                             listener.onDeleteWord()
                         }
                     }
@@ -1067,6 +1233,7 @@ class QwertyKeyboardView(
 
                 if (pid == trackpadPointerId) {
                     trackpadActive = false
+                    trackpadSelecting = false
                     trackpadPointerId = -1
                     activePointers.remove(pid)
                     invalidate()
@@ -1112,6 +1279,7 @@ class QwertyKeyboardView(
                 handler.removeCallbacks(backspaceRepeatRunnable)
                 closeAccentPopup()
                 trackpadActive = false
+                trackpadSelecting = false
                 trackpadPointerId = -1
                 backspacePointerId = -1
                 activePointers.clear()
