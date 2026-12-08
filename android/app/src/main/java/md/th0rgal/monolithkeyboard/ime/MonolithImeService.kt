@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.util.Log
 import android.util.Size
 import android.view.Gravity
 import android.view.KeyEvent
@@ -38,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import md.th0rgal.monolithkeyboard.R
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.engine.TouchSample
 import md.th0rgal.monolithkeyboard.telemetry.PrivacyGuard
@@ -61,7 +63,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var inlineStripContainer: LinearLayout? = null
     private var inlineSuggestionsActive: Boolean = false
     private var pendingInlineResponse: InlineSuggestionsResponse? = null
-    private var lastInlineFieldKey: String? = null
+    private var inlineResponsePackage: String? = null
+    private var inlineResponseTimestampMs: Long = 0L
     private val inlineResponseSeq = AtomicInteger(0)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -224,10 +227,15 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         }
     }
 
-    private fun clearInlineSuggestions() {
+    private fun clearInlineSuggestions(reason: String = "unspecified") {
+        if (inlineSuggestionsActive || pendingInlineResponse != null || inlineResponsePackage != null) {
+            Log.d(TAG_INLINE, "clearInlineSuggestions($reason)")
+        }
         inlineResponseSeq.incrementAndGet()
         inlineSuggestionsActive = false
         pendingInlineResponse = null
+        inlineResponsePackage = null
+        inlineResponseTimestampMs = 0L
         inlineStripContainer?.removeAllViews()
         inlineStripScroll?.visibility = View.GONE
         refreshTopBarState()
@@ -290,34 +298,33 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         kv.setInputMode(currentInputMode, showBar = shouldShowTopBar())
     }
 
-    private fun fieldKeyFor(attribute: EditorInfo?): String? {
-        if (attribute == null) return null
-        return "${attribute.packageName}|${attribute.fieldId}|${attribute.inputType}|${attribute.imeOptions}"
+    private fun hasFreshInlineResponse(): Boolean {
+        val ts = inlineResponseTimestampMs
+        return ts > 0L && (System.currentTimeMillis() - ts) < INLINE_REBIND_GRACE_MS
     }
 
     override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val dp = resources.displayMetrics.density
         val isDark = isSystemDarkMode()
-        val chipBg = if (isDark) 0xFF312D2A.toInt() else 0xFFFFFFFF.toInt()
         val titleFg = if (isDark) 0xFFF5F1EE.toInt() else 0xFF1E1B18.toInt()
         val subFg = if (isDark) 0xFFA69E98.toInt() else 0xFF6B635C.toInt()
+        val chipBgIcon = Icon.createWithResource(
+            this,
+            if (isDark) R.drawable.inline_chip_bg_dark else R.drawable.inline_chip_bg_light
+        )
 
-        val chipDrawable = android.graphics.drawable.GradientDrawable().apply {
-            setColor(chipBg)
-            cornerRadius = 18f * dp
-            setStroke((1 * dp).toInt(), if (isDark) 0xFF47413D.toInt() else 0xFFDBD4CC.toInt())
-        }
-        val bgIcon = Icon.createWithData(ByteArray(0), 0, 0)
         val stylesBuilder = UiVersions.newStylesBuilder()
         val style = InlineSuggestionUi.newStyleBuilder()
             .setSingleIconChipStyle(
                 ViewStyle.Builder()
+                    .setBackground(chipBgIcon)
                     .setPadding((10 * dp).toInt(), (4 * dp).toInt(), (10 * dp).toInt(), (4 * dp).toInt())
                     .build()
             )
             .setChipStyle(
                 ViewStyle.Builder()
+                    .setBackground(chipBgIcon)
                     .setPadding((12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
                     .build()
             )
@@ -340,9 +347,6 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             )
             .build()
         stylesBuilder.addStyle(style)
-        // Keep chipDrawable referenced cleanly if needed in future; strip background provides clean surface
-        @Suppress("UNUSED_VARIABLE") val unused = chipDrawable
-        @Suppress("UNUSED_VARIABLE") val unusedIcon = bgIcon
 
         val minH = (32 * dp).toInt()
         val maxH = (44 * dp).toInt()
@@ -354,13 +358,31 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             .setStyle(stylesBuilder.build())
             .build()
 
-        return InlineSuggestionsRequest.Builder(listOf(spec))
-            .setMaxSuggestionCount(InlineSuggestionsRequest.SUGGESTION_COUNT_UNLIMITED)
+        val specs = List(MAX_INLINE_SUGGESTIONS) { spec }
+        Log.d(
+            TAG_INLINE,
+            "onCreateInlineSuggestionsRequest: specs=${specs.size} dark=$isDark minH=$minH maxH=$maxH pkg=${currentInputEditorInfo?.packageName}"
+        )
+        return InlineSuggestionsRequest.Builder(specs)
+            .setMaxSuggestionCount(MAX_INLINE_SUGGESTIONS)
+            .setSupportedLocales(resources.configuration.locales)
             .build()
     }
 
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val count = response.inlineSuggestions.size
+        val pkg = currentInputEditorInfo?.packageName
+        Log.d(
+            TAG_INLINE,
+            "onInlineSuggestionsResponse: count=$count pkg=$pkg hasViews=${inlineStripContainer != null}"
+        )
+        if (count == 0) {
+            mainHandler.post { clearInlineSuggestions("empty_response") }
+            return true
+        }
+        inlineResponsePackage = pkg
+        inlineResponseTimestampMs = System.currentTimeMillis()
         if (inlineStripContainer == null || inlineStripScroll == null) {
             pendingInlineResponse = response
             return true
@@ -373,10 +395,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val container = inlineStripContainer ?: return false
         val scroll = inlineStripScroll ?: return false
 
+        pendingInlineResponse = null
         val seq = inlineResponseSeq.incrementAndGet()
         if (suggestions.isEmpty()) {
             mainHandler.post {
-                if (inlineResponseSeq.get() == seq) clearInlineSuggestions()
+                if (inlineResponseSeq.get() == seq) clearInlineSuggestions("empty_render")
             }
             return true
         }
@@ -398,7 +421,15 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                         Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH),
                         mainExecutor
                     ) { inlineView ->
-                        if (inlineView == null || inlineResponseSeq.get() != seq) return@inflate
+                        if (inlineView == null) {
+                            Log.w(TAG_INLINE, "inflate returned null (seq=$seq)")
+                            return@inflate
+                        }
+                        if (inlineResponseSeq.get() != seq) {
+                            Log.d(TAG_INLINE, "inflate ignored stale seq=$seq cur=${inlineResponseSeq.get()}")
+                            return@inflate
+                        }
+                        inlineView.isZOrderedOnTop = true
                         val lp = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT,
                             chipH
@@ -410,11 +441,13 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                             inlineSuggestionsActive = true
                             scroll.visibility = View.VISIBLE
                             // Hide duplicate text suggestion bar while Bitwarden/Passkey chips occupy top strip
-                            keyboardView?.setInputMode(currentInputMode, showBar = false)
+                            refreshTopBarState()
                         }
                         added++
+                        Log.d(TAG_INLINE, "inflated chip #$added (pinned=${suggestion.info.isPinned})")
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG_INLINE, "suggestion.inflate failed", e)
                 }
             }
         }
@@ -423,9 +456,16 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        val nextKey = fieldKeyFor(attribute)
-        val shouldClearInline = !restarting && nextKey != lastInlineFieldKey
-        lastInlineFieldKey = nextKey
+        val nextPkg = attribute?.packageName
+        if (inlineResponsePackage == null && (inlineSuggestionsActive || pendingInlineResponse != null)) {
+            inlineResponsePackage = nextPkg
+        }
+        // Only clear inline suggestions when switching to a genuinely different app outside the
+        // fresh-response grace window. Within the same app (e.g. Jetpack Compose virtual EditTexts
+        // in Santander calling restartInput with updated inputType/imeOptions), Android Autofill
+        // explicitly sends an empty InlineSuggestionsResponse when focus leaves the field.
+        val switchedPackage = nextPkg != null && inlineResponsePackage != null && nextPkg != inlineResponsePackage
+        val shouldClearInline = switchedPackage && !hasFreshInlineResponse()
         configureForEditorInfo(attribute, clearInline = shouldClearInline)
     }
 
@@ -433,6 +473,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         super.onStartInputView(info, restarting)
         // Never wipe Bitwarden/Passkey inline suggestions when the input view opens or rebinds
         configureForEditorInfo(info, clearInline = false)
+        pendingInlineResponse?.let { queued ->
+            if (inlineStripContainer != null && inlineStripScroll != null) {
+                pendingInlineResponse = null
+                renderInlineSuggestionsResponse(queued)
+            }
+        }
     }
 
     override fun onUpdateSelection(
@@ -474,7 +520,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
         if (clearInline) {
-            clearInlineSuggestions()
+            clearInlineSuggestions("package_switch")
         }
         refreshClipboardCache(forceFresh = false)
         val showBar = shouldShowTopBar()
@@ -499,15 +545,26 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onFinishInput() {
         super.onFinishInput()
-        lastInlineFieldKey = null
         hasActiveSelection = false
         pendingBulkUndoText = null
         clearComposingState()
-        clearInlineSuggestions()
+        // Android calls onFinishInput() right before onStartInput(restarting=false) during
+        // Jetpack Compose / WebView input rebinds; preserve fresh or pending inline autofill
+        // responses across that transition and clear when the IME window actually hides.
+        if (!hasFreshInlineResponse() && pendingInlineResponse == null) {
+            clearInlineSuggestions("finish_input")
+        }
         pendingUndo = null
         if (committedWordsSinceSave >= 15) {
             committedWordsSinceSave = 0
             saveCalibrationAsync()
+        }
+    }
+
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        if (!hasFreshInlineResponse()) {
+            clearInlineSuggestions("window_hidden")
         }
     }
 
@@ -731,8 +788,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val dec = engine.decideOnCommit(currentDisplayId, raw, touches, contextBefore)
 
         if (dec.wasAutocorrected && dec.commitText != raw) {
-            // Commit clean plain text (no stuck underlines); revert via instant Backspace or left suggestion chip
-            ic.commitText(dec.commitText + trailingDelim, 1)
+            // Atomically replace composing text (even if the editor stripped the composing span)
+            replaceTextBeforeCursorAtomic(ic, raw, dec.commitText + trailingDelim)
 
             pendingUndo = UndoState(
                 rawWord = raw,
@@ -991,16 +1048,24 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val clean = text.removePrefix("\"").removeSuffix("\"")
 
-        // Tap quoted raw word to revert an active autocorrection
+        // 1. Tap any chip in the post-autocorrect bar (either quoted raw word to revert,
+        //    or an alternative suggestion to replace the autocorrected word)
         val undo = pendingUndo
-        if (undo != null && composing.isEmpty() && clean == undo.rawWord) {
+        if (undo != null && composing.isEmpty()) {
             val expectedSuffix = undo.correctedWord + undo.trailingDelim
             val tail = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
             if (tail == expectedSuffix) {
-                ic.deleteSurroundingText(expectedSuffix.length, 0)
-                ic.commitText(undo.rawWord + undo.trailingDelim, 1)
+                ic.beginBatchEdit()
+                try {
+                    ic.deleteSurroundingText(expectedSuffix.length, 0)
+                    ic.commitText(clean + undo.trailingDelim, 1)
+                } finally {
+                    ic.endBatchEdit()
+                }
                 pendingUndo = null
-                engine.recordReverted(undo.rawWord, undo.correctedWord)
+                if (clean == undo.rawWord) {
+                    engine.recordReverted(undo.rawWord, undo.correctedWord)
+                }
                 if (loggingAllowed) {
                     telemetry.logCorrection(
                         displayId = currentDisplayId,
@@ -1008,22 +1073,29 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                         contextPrev = undo.contextBefore,
                         rawTyped = undo.rawWord,
                         proposed = undo.correctedWord,
-                        finalWord = undo.rawWord,
-                        outcome = "tap_raw",
+                        finalWord = clean,
+                        outcome = if (clean == undo.rawWord) "tap_raw" else "tap_alt",
                         isAccent = undo.isAccent,
                         confidence = undo.confidence
                     )
-                    telemetry.recordPersonalVocab(undo.rawWord, "reverted_protect")
+                    if (clean == undo.rawWord) {
+                        telemetry.recordPersonalVocab(undo.rawWord, "reverted_protect")
+                    }
                 }
+                updateAutoCapitalization()
+                val next = engine.predictNextWords(getContextBeforeCursor(), 3)
+                keyboardView?.setSuggestions(next, highlightCenter = false)
                 return
             }
+            pendingUndo = null
         }
 
+        // 2. Active composing word: atomically replace even if editor dropped composing span
         if (composing.isNotEmpty()) {
             val raw = composing.toString()
             val ctx = getContextBeforeCursor().removeSuffix(raw)
             clearComposingState()
-            ic.commitText("$clean ", 1)
+            replaceTextBeforeCursorAtomic(ic, raw, "$clean ")
             if (loggingAllowed) {
                 telemetry.logCorrection(
                     displayId = currentDisplayId,
@@ -1038,11 +1110,65 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 )
             }
         } else {
-            ic.commitText("$clean ", 1)
+            // 3. Composing was cleared by onUpdateSelection while cursor is still attached to
+            //    the misspelled word (no trailing whitespace): replace that word instead of appending!
+            val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+            val trailingLen = trailingWordLength(before)
+            if (trailingLen > 0) {
+                val trailingWord = before.substring(before.length - trailingLen)
+                replaceTextBeforeCursorAtomic(ic, trailingWord, "$clean ")
+            } else {
+                ic.commitText("$clean ", 1)
+            }
         }
         updateAutoCapitalization()
         val next = engine.predictNextWords(getContextBeforeCursor(), 3)
         keyboardView?.setSuggestions(next, highlightCenter = false)
+    }
+
+    private fun replaceTextBeforeCursorAtomic(
+        ic: android.view.inputmethod.InputConnection,
+        expectedBefore: String,
+        replacement: String,
+    ) {
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            if (expectedBefore.isNotEmpty()) {
+                val tail = ic.getTextBeforeCursor(expectedBefore.length, 0)?.toString().orEmpty()
+                if (tail == expectedBefore) {
+                    ic.deleteSurroundingText(expectedBefore.length, 0)
+                } else {
+                    val window = ic.getTextBeforeCursor(expectedBefore.length + 8, 0)?.toString().orEmpty()
+                    val trailingLen = trailingWordLength(window)
+                    if (trailingLen > 0) {
+                        val trailing = window.substring(window.length - trailingLen)
+                        if (trailing.equals(expectedBefore, ignoreCase = true) ||
+                            expectedBefore.startsWith(trailing, ignoreCase = true)
+                        ) {
+                            ic.deleteSurroundingText(trailingLen, 0)
+                        }
+                    }
+                }
+            }
+            ic.commitText(replacement, 1)
+        } finally {
+            ic.endBatchEdit()
+        }
+    }
+
+    private fun trailingWordLength(beforeCursor: String): Int {
+        if (beforeCursor.isEmpty()) return 0
+        var i = beforeCursor.length - 1
+        while (i >= 0) {
+            val ch = beforeCursor[i]
+            if (ch.isLetterOrDigit() || ch == '\'' || ch == '\u2019' || ch == '-') {
+                i--
+            } else {
+                break
+            }
+        }
+        return beforeCursor.length - (i + 1)
     }
 
     override fun onNextIme() {
@@ -1092,6 +1218,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     companion object {
+        private const val TAG_INLINE = "MonolithInline"
+        private const val MAX_INLINE_SUGGESTIONS = 6
+        private const val INLINE_REBIND_GRACE_MS = 1500L
         const val PREFS_NAME = "monolith_keyboard_prefs"
         const val KEY_AUTOCORRECT_ENABLED = "autocorrect_enabled"
         const val KEY_AUTO_CAP = "auto_cap"

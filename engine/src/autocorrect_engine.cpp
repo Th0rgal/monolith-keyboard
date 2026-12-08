@@ -152,6 +152,23 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
         out.push_back(sit->second);
     }
 
+    // Single-letter French accent/cedilla live suggestions ("a" -> "à", "c" -> "ç", "ca" -> "ça")
+    const std::string raw_low = Lexicon::toLowerUtf8(raw_typed);
+    if (raw_low == "a" && fr_affinity_ >= -0.15f) {
+        out.push_back(raw_typed == "A" ? "À" : "à");
+        out.push_back(raw_typed);
+        return out;
+    }
+    if (raw_low == "c" && fr_affinity_ >= -0.15f) {
+        out.push_back(raw_typed == "C" ? "Ç" : "ç");
+        out.push_back(raw_typed == "C" ? "Ça" : "ça");
+        out.push_back(raw_typed);
+        return out;
+    }
+    if (raw_low == "ca" && fr_affinity_ >= -0.15f) {
+        out.push_back(matchCasing(raw_typed, "ça"));
+    }
+
     // French elision prefix handling (l', d', n', j', m', t', s', c', qu', jusqu', lorsqu', puisqu')
     {
         auto apos = raw_typed.find('\'');
@@ -229,17 +246,114 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    if (shouldNeverAutocorrect(raw_typed)) {
-        dec.suggestions.push_back(raw_typed);
-        return dec;
-    }
+    // Helper to extract the last word before cursor (lowercased, trailing punctuation stripped)
+    auto lastContextWord = [&]() -> std::string {
+        int i = static_cast<int>(context_before.size()) - 1;
+        while (i >= 0 && (context_before[i] == ' ' || context_before[i] == '\n' ||
+                          context_before[i] == '\t' || context_before[i] == ',' ||
+                          context_before[i] == '.' || context_before[i] == '!' ||
+                          context_before[i] == '?' || context_before[i] == ':' ||
+                          context_before[i] == ';')) {
+            --i;
+        }
+        int end = i + 1;
+        while (i >= 0 && context_before[i] != ' ' && context_before[i] != '\n' &&
+               context_before[i] != '\t' && context_before[i] != ',' &&
+               context_before[i] != '.' && context_before[i] != '!' &&
+               context_before[i] != '?' && context_before[i] != ':' &&
+               context_before[i] != ';') {
+            --i;
+        }
+        if (end <= i + 1) return "";
+        return Lexicon::toLowerUtf8(context_before.substr(static_cast<size_t>(i + 1), static_cast<size_t>(end - (i + 1))));
+    };
 
-    // Standalone English "i" -> "I" when in EN context
+    // 1. Standalone 1-letter contextual inference BEFORE shouldNeverAutocorrect()
+    //    - English "i" -> "I" when in EN context
+    //    - French "a"/"A" -> "à"/"À" when in FR context and NOT the verb "avoir" ("il a", "elle a", "on a", "il y a", "ça a")
     if (raw_typed == "i" && fr_affinity_ < 0.15f) {
         dec.commit_text = "I";
         dec.was_autocorrected = true;
         dec.confidence = 0.95f;
         dec.suggestions = {"I", "i"};
+        return dec;
+    }
+    if (raw_typed == "a" || raw_typed == "A") {
+        const std::string accented = (raw_typed == "A") ? "À" : "à";
+        const std::string prev = lastContextWord();
+        auto isAvoirSubject = [](const std::string& w) -> bool {
+            if (w.empty()) return false;
+            static const char* const kAvoirPrev[] = {
+                "il", "elle", "on", "qui", "y", "ca", "ça", "cela", "ceci",
+                "ne", "en", "qu'il", "qu'elle", "qu'on", "personne", "quelqu'un",
+                "chacun", "m'a", "t'a", "l'a", "n'a", "s'a", "m'", "t'", "l'", "n'", "s'"
+            };
+            for (const char* p : kAvoirPrev) {
+                if (w == p) return true;
+            }
+            return false;
+        };
+        auto isStrongFrenchPrepositionCue = [](const std::string& w) -> bool {
+            if (w.empty()) return false;
+            static const char* const kFrCue[] = {
+                "vais", "vas", "va", "allons", "allez", "vont", "aller",
+                "suis", "es", "est", "sommes", "êtes", "etes", "sont", "être", "etre",
+                "pense", "penses", "pensez", "penser", "retour", "retourner",
+                "arrive", "arrives", "arriver", "grâce", "grace", "face", "quant",
+                "prêt", "pret", "prête", "prete", "jusqu", "parler", "parle",
+                "dire", "dit", "dis", "donner", "donne", "envoyer", "envoie",
+                "demander", "demande", "répondre", "repondre", "réponds", "reponds",
+                "aider", "aide", "commencer", "commence", "continuer", "continue",
+                "chercher", "cherche", "jouer", "joue", "travailler", "travaille",
+                "habiter", "habite", "rester", "reste", "partir", "pars", "part",
+                "venir", "viens", "vient", "rdv", "rendez-vous", "dispo", "disponible",
+                "tout", "peu", "tour", "petit", "pas", "rien", "bon", "facile",
+                "difficile", "merci", "bienvenue", "salut", "coucou", "oui", "non",
+                "mais", "ou", "et", "donc", "c'est", "tu", "je", "nous", "vous",
+                "ils", "elles", "ici", "là", "la", "de", "retrouver", "envie",
+                "besoin", "droit", "mal", "peur", "hâte", "hate", "tard", "tôt", "tot"
+            };
+            for (const char* p : kFrCue) {
+                if (w == p) return true;
+            }
+            return false;
+        };
+
+        bool should_accent_a = false;
+        if (reranker_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
+            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms);
+            if (scores.size() == 2 && scores[1] > scores[0] + 0.35f) {
+                should_accent_a = true;
+            }
+        }
+        if (!should_accent_a && !isAvoirSubject(prev)) {
+            if (isStrongFrenchPrepositionCue(prev) && fr_affinity_ >= -0.10f) {
+                should_accent_a = true;
+            } else if (fr_affinity_ > 0.12f && !prev.empty()) {
+                should_accent_a = true;
+            } else if (fr_affinity_ > 0.35f && prev.empty()) {
+                should_accent_a = true;
+            }
+        }
+
+        if (should_accent_a) {
+            dec.commit_text = accented;
+            dec.was_autocorrected = true;
+            dec.is_accent_only = true;
+            dec.confidence = 0.88f;
+            dec.suggestions = {accented, raw_typed};
+            return dec;
+        }
+        if (fr_affinity_ >= -0.15f) {
+            dec.suggestions = {raw_typed, accented};
+        } else {
+            dec.suggestions = {raw_typed};
+        }
+        return dec;
+    }
+
+    if (shouldNeverAutocorrect(raw_typed)) {
+        dec.suggestions.push_back(raw_typed);
         return dec;
     }
 
@@ -312,7 +426,34 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         }
     }
 
-    const Candidate& best = cands[0];
+    // Promote French accented/cedilla exact-folded sibling when the unaccented form only won
+    // due to the raw-exact bonus (e.g. "ca" -> "ça", "facade" -> "façade", "francais" -> "français", "deja" -> "déjà").
+    size_t best_idx = 0;
+    if (cands[0].is_exact_raw) {
+        bool raw_is_en_only = ((raw_flags & kLangEn) != 0) && ((raw_flags & kLangFr) == 0);
+        for (size_t i = 1; i < cands.size(); ++i) {
+            const auto& cand = cands[i];
+            if (!cand.is_exact_folded || !(cand.flags & kFlagAccentOrApos)) continue;
+            bool cand_is_fr = (cand.flags & kLangFr) != 0;
+            bool has_cedilla_or_grave_a =
+                (cand.word.find("\xC3\xA7") != std::string::npos) ||  // ç
+                (cand.word.find("\xC3\x87") != std::string::npos) ||  // Ç
+                (cand.word.find("\xC3\xA0") != std::string::npos) ||  // à
+                (cand.word.find("\xC3\x80") != std::string::npos);    // À
+            if (raw_lower == "ca" && cand.word == "ça" && fr_affinity_ >= -0.15f) {
+                best_idx = i;
+                break;
+            }
+            if (cand_is_fr && fr_affinity_ > 0.05f &&
+                !(raw_flags & (kLangPersonal | kLangTech)) &&
+                (raw_is_en_only || has_cedilla_or_grave_a || cand.unigram_logp >= raw_unigram - 0.5f)) {
+                best_idx = i;
+                break;
+            }
+        }
+    }
+
+    const Candidate& best = cands[best_idx];
     std::string best_cased = matchCasing(raw_typed, best.word);
     if (Lexicon::toLowerUtf8(best_cased) == raw_lower && best_cased == raw_typed) {
         dec.commit_text = raw_typed;
@@ -332,17 +473,23 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             bool allow_replace = false;
             bool raw_is_en_only = ((raw_flags & kLangEn) != 0) && ((raw_flags & kLangFr) == 0);
             bool best_is_fr = (best.flags & kLangFr) != 0;
+            bool has_cedilla_or_grave_a =
+                (best.word.find("\xC3\xA7") != std::string::npos) ||  // ç
+                (best.word.find("\xC3\x87") != std::string::npos) ||  // Ç
+                (best.word.find("\xC3\xA0") != std::string::npos) ||  // à
+                (best.word.find("\xC3\x80") != std::string::npos);    // À
             if (reranker_.isLoaded() && margin >= 1.2f) {
                 allow_replace = true;
-            } else if (raw_lower == "ca" && fr_affinity_ >= 0.0f) {
+            } else if (raw_lower == "ca" && best.word == "ça" && fr_affinity_ >= -0.15f) {
                 allow_replace = true;
             } else if (raw_lower == "dont" && fr_affinity_ < -0.15f && best.word == "don't") {
                 // Bilingual smart disambiguation: "dont" stays French in FR, becomes "don't" in EN!
                 allow_replace = true;
-            } else if (best_is_fr && fr_affinity_ > 0.15f && raw_typed.size() >= 4 &&
+            } else if (best_is_fr && fr_affinity_ > 0.05f &&
                        !(raw_flags & (kLangPersonal | kLangTech)) &&
-                       (raw_is_en_only || best.unigram_logp >= raw_unigram - 0.4f)) {
-                // French context accent restoration even when unaccented form exists in EN (e.g. "debut"->"début", "Pret"->"Prêt", "Apres"->"Après")
+                       ((has_cedilla_or_grave_a && raw_typed.size() >= 3) ||
+                        (raw_typed.size() >= 4 && (raw_is_en_only || best.unigram_logp >= raw_unigram - 0.4f)))) {
+                // French context accent/cedilla restoration (e.g. "debut"->"début", "facade"->"façade", "francais"->"français", "recu"->"reçu", "deja"->"déjà")
                 allow_replace = true;
             }
             if (allow_replace) {

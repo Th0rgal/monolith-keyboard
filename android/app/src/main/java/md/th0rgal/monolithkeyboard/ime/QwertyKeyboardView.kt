@@ -407,7 +407,7 @@ class QwertyKeyboardView(
             else -> ","
         }
 
-        val wSwitch = unitW * 1.50f
+        val wSwitch = unitW * 1.65f
         val wPunct = unitW * 1.00f
         val wEnter = unitW * 2.00f
         val wSpace = usableW - (wSwitch + 2f * wPunct + wEnter + 4f * gapX)
@@ -998,7 +998,26 @@ class QwertyKeyboardView(
                 best = k
             }
         }
-        return if (bestDist <= dp(22f) * dp(22f)) best else null
+        val bottomRowTop = keys.maxOfOrNull { it.rect.top } ?: 0f
+        val maxDistPx = if (y >= bottomRowTop) dp(44f) else dp(24f)
+        return if (bestDist <= maxDistPx * maxDistPx) best else null
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0) {
+                val edgeW = dp(36f).toInt().coerceAtMost(w / 4)
+                val exclH = dp(160f).toInt().coerceAtMost(h)
+                val exclTop = (h - exclH).coerceAtLeast(0)
+                systemGestureExclusionRects = listOf(
+                    android.graphics.Rect(0, exclTop, edgeW, h),
+                    android.graphics.Rect(w - edgeW, exclTop, w, h)
+                )
+            }
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -1114,11 +1133,20 @@ class QwertyKeyboardView(
                         }
                         lastShiftTapMs = now
                     }
+                    "ABC" -> {
+                        // Switch back to letters immediately on ACTION_DOWN so edge gestures or
+                        // fast thumb rollovers never drop the bottom-left ABC tap.
+                        haptics.trigger(HapticFeedback.Kind.LETTER)
+                        activePointers.remove(pid)
+                        layer = Layer.LETTERS
+                        rebuildKeys(width)
+                    }
                     else -> {
                         haptics.trigger(
                             if (key.code == "ENTER") HapticFeedback.Kind.SPACE_OR_ENTER else HapticFeedback.Kind.LETTER
                         )
-                        // Long-press 123 opens minimalist offline Emoji layer
+                        // Long-press 123 opens minimalist offline Emoji layer (420ms so deliberate
+                        // corner taps on 123 never accidentally trigger Emoji)
                         if (key.code == "SYM1") {
                             val r = Runnable {
                                 if (activePointers[pid] == key) {
@@ -1130,7 +1158,7 @@ class QwertyKeyboardView(
                                 }
                             }
                             pendingLongPress = r
-                            handler.postDelayed(r, 240L)
+                            handler.postDelayed(r, 420L)
                         }
                         // Schedule long-press accent / domain / phone popup
                         if (resolveLongPressChoices(key) != null) {

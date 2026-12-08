@@ -146,6 +146,43 @@ int main(int argc, char** argv) {
         auto dr10 = eng.decideOnCommit(0, "pad", {}, "ce n'est ");
         check(dr10.was_autocorrected && dr10.commit_text == "pas",
               "FR cross-lang false-positive fix: pad -> " + dr10.commit_text);
+
+        // Contextual French 'a' -> 'à' and 'c' -> 'ç' inference
+        auto da1 = eng.decideOnCommit(0, "a", {}, "je vais ");
+        check(da1.was_autocorrected && da1.commit_text == "à",
+              "FR contextual 'a' -> 'à' (je vais a): " + da1.commit_text);
+
+        auto da2 = eng.decideOnCommit(0, "a", {}, "je suis ");
+        check(da2.was_autocorrected && da2.commit_text == "à",
+              "FR contextual 'a' -> 'à' (je suis a): " + da2.commit_text);
+
+        auto da3 = eng.decideOnCommit(0, "a", {}, "il ");
+        check(!da3.was_autocorrected && da3.commit_text == "a",
+              "FR verb 'il a' stays unaccented: " + da3.commit_text);
+
+        auto da4 = eng.decideOnCommit(0, "a", {}, "il y ");
+        check(!da4.was_autocorrected && da4.commit_text == "a",
+              "FR verb 'il y a' stays unaccented: " + da4.commit_text);
+
+        auto da5 = eng.decideOnCommit(0, "a", {}, "this is ");
+        check(!da5.was_autocorrected && da5.commit_text == "a",
+              "EN article 'this is a' stays unaccented: " + da5.commit_text);
+
+        auto dc1 = eng.decideOnCommit(0, "ca", {}, "oui ");
+        check(dc1.was_autocorrected && dc1.commit_text == "ça",
+              "FR 'ca' -> 'ça': " + dc1.commit_text);
+
+        auto dc2 = eng.decideOnCommit(0, "Ca", {}, "bonjour ");
+        check(dc2.was_autocorrected && dc2.commit_text == "Ça",
+              "FR capitalized 'Ca' -> 'Ça': " + dc2.commit_text);
+
+        auto dc3 = eng.decideOnCommit(0, "francais", {}, "en ");
+        check(dc3.was_autocorrected && dc3.commit_text == "français",
+              "FR cedilla 'francais' -> 'français': " + dc3.commit_text);
+
+        auto dc4 = eng.decideOnCommit(0, "garcon", {}, "le ");
+        check(dc4.was_autocorrected && dc4.commit_text == "garçon",
+              "FR cedilla 'garcon' -> 'garçon': " + dc4.commit_text);
     }
 
     // 4. Subtlety / Anti-overcorrection: valid words, tech terms, code-switching, URLs, acronyms
