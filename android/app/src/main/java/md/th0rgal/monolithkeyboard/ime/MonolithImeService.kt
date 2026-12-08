@@ -378,7 +378,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             "onInlineSuggestionsResponse: count=$count pkg=$pkg hasViews=${inlineStripContainer != null}"
         )
         if (count == 0) {
-            mainHandler.post { clearInlineSuggestions("empty_response") }
+            val seq = inlineResponseSeq.incrementAndGet()
+            val clearAction = {
+                if (inlineResponseSeq.get() == seq) {
+                    clearInlineSuggestions("empty_response")
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                clearAction()
+            } else {
+                mainHandler.post(clearAction)
+            }
             return true
         }
         inlineResponsePackage = pkg
@@ -398,8 +408,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         pendingInlineResponse = null
         val seq = inlineResponseSeq.incrementAndGet()
         if (suggestions.isEmpty()) {
-            mainHandler.post {
-                if (inlineResponseSeq.get() == seq) clearInlineSuggestions("empty_render")
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                clearInlineSuggestions("empty_render")
+            } else {
+                mainHandler.post {
+                    if (inlineResponseSeq.get() == seq) clearInlineSuggestions("empty_render")
+                }
             }
             return true
         }
@@ -409,47 +423,53 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val stripBg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
         val chipH = (38 * dp).toInt()
 
-        mainHandler.post {
-            if (inlineResponseSeq.get() != seq) return@post
-            container.removeAllViews()
-            scroll.setBackgroundColor(stripBg)
-            var added = 0
-            for (suggestion in suggestions) {
-                try {
-                    suggestion.inflate(
-                        this,
-                        Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH),
-                        mainExecutor
-                    ) { inlineView ->
-                        if (inlineView == null) {
-                            Log.w(TAG_INLINE, "inflate returned null (seq=$seq)")
-                            return@inflate
+        val renderAction = {
+            if (inlineResponseSeq.get() == seq) {
+                container.removeAllViews()
+                scroll.setBackgroundColor(stripBg)
+                var added = 0
+                for (suggestion in suggestions) {
+                    try {
+                        suggestion.inflate(
+                            this,
+                            Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH),
+                            mainExecutor
+                        ) { inlineView ->
+                            if (inlineView == null) {
+                                Log.w(TAG_INLINE, "inflate returned null (seq=$seq)")
+                                return@inflate
+                            }
+                            if (inlineResponseSeq.get() != seq) {
+                                Log.d(TAG_INLINE, "inflate ignored stale seq=$seq cur=${inlineResponseSeq.get()}")
+                                return@inflate
+                            }
+                            inlineView.isZOrderedOnTop = true
+                            val lp = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                chipH
+                            ).apply {
+                                marginEnd = (8 * dp).toInt()
+                            }
+                            container.addView(inlineView, lp)
+                            if (added == 0) {
+                                inlineSuggestionsActive = true
+                                scroll.visibility = View.VISIBLE
+                                // Hide duplicate text suggestion bar while Bitwarden/Passkey chips occupy top strip
+                                refreshTopBarState()
+                            }
+                            added++
+                            Log.d(TAG_INLINE, "inflated chip #$added (pinned=${suggestion.info.isPinned})")
                         }
-                        if (inlineResponseSeq.get() != seq) {
-                            Log.d(TAG_INLINE, "inflate ignored stale seq=$seq cur=${inlineResponseSeq.get()}")
-                            return@inflate
-                        }
-                        inlineView.isZOrderedOnTop = true
-                        val lp = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            chipH
-                        ).apply {
-                            marginEnd = (8 * dp).toInt()
-                        }
-                        container.addView(inlineView, lp)
-                        if (added == 0) {
-                            inlineSuggestionsActive = true
-                            scroll.visibility = View.VISIBLE
-                            // Hide duplicate text suggestion bar while Bitwarden/Passkey chips occupy top strip
-                            refreshTopBarState()
-                        }
-                        added++
-                        Log.d(TAG_INLINE, "inflated chip #$added (pinned=${suggestion.info.isPinned})")
+                    } catch (e: Exception) {
+                        Log.w(TAG_INLINE, "suggestion.inflate failed", e)
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG_INLINE, "suggestion.inflate failed", e)
                 }
             }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            renderAction()
+        } else {
+            mainHandler.post(renderAction)
         }
         return true
     }
