@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Monolith Keyboard</string>
+    <string name="open_bitwarden">Open Bitwarden</string>
+    <string name="request_autofill">Autofill</string>
     <string name="ime_name">Monolith</string>
     <string name="subtype_bilingual_qwerty">QWERTY (FR / EN)</string>
+    <string name="selection_toolbar_cut">Cut</string>
+    <string name="selection_toolbar_copy">Copy</string>
+    <string name="selection_toolbar_paste">Paste</string>
+    <string name="selection_toolbar_select_all">Select All</string>
 </resources>

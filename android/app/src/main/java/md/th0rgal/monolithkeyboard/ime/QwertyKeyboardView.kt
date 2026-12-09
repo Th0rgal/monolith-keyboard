@@ -126,6 +126,11 @@ class QwertyKeyboardView(
     private var bottomInsetPx: Int = 0
     private var showKeyPreview: Boolean = true
 
+    // Floating preview bubble drawn in a system overlay window (above the IME, over the app).
+    // Pointers currently rendered by the overlay are skipped by the in-keyboard fallback.
+    private val previewOverlay = KeyPreviewOverlay(context)
+    private val overlayPointerIds = HashSet<Int>()
+
     private val keys = ArrayList<KeyBox>(40)
     private val suggestionRects = ArrayList<RectF>(3)
     private val letterGridRect = RectF()
@@ -294,7 +299,75 @@ class QwertyKeyboardView(
 
     fun setShowKeyPreview(enabled: Boolean) {
         showKeyPreview = enabled
+        if (!enabled) dismissKeyPreviews()
     }
+
+    private fun previewEnabled(): Boolean =
+        showKeyPreview && !profile.isCoverScreen && !isNumericPad()
+
+    /**
+     * Shows the floating preview for [pointerId] above [key] in a system overlay window so it
+     * floats over the app instead of being clipped by the keyboard. Falls back to the
+     * in-keyboard bubble (drawn by [drawKeyPreview]) when the overlay is unavailable or when
+     * there is no headroom above the key on this display.
+     */
+    private fun updateKeyPreview(pointerId: Int, key: KeyBox?) {
+        if (!previewEnabled() || key == null || key.isFunctional || key.code == "SPACE") {
+            dismissKeyPreview(pointerId)
+            return
+        }
+        if (showOverlayBubble(pointerId, key)) {
+            overlayPointerIds.add(pointerId)
+        } else {
+            dismissKeyPreview(pointerId)
+        }
+    }
+
+    private fun showOverlayBubble(pointerId: Int, key: KeyBox): Boolean {
+        if (!isAttachedToWindow || !previewOverlay.isAvailable()) return false
+
+        val pal = currentPalette()
+        val popW = key.rect.width() * 1.28f
+        val popH = key.rect.height() * 1.18f
+        val minCx = popW / 2f + dp(4f)
+        val maxCx = max(minCx, width - popW / 2f - dp(4f))
+        val cx = key.rect.centerX().coerceIn(minCx, maxCx)
+
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        val left = (loc[0] + cx - popW / 2f).toInt()
+        val top = (loc[1] + key.rect.top - dp(4f) - popH).toInt()
+        // Never slide the bubble under the finger: without headroom, use the in-keyboard fallback.
+        if (top < dp(2f)) return false
+
+        val style = KeyPreviewOverlay.Style(
+            bg = pal.popupBg,
+            border = pal.popupBorder,
+            text = pal.keyText,
+            textSizePx = sp(profile.keyTextSizeSp * 1.22f),
+            cornerPx = dp(8f),
+            strokePx = 1.2f * density,
+            shadowPx = dp(2f)
+        )
+        return previewOverlay.show(this, pointerId, key.label, left, top, popW.toInt(), popH.toInt(), style)
+    }
+
+    private fun dismissKeyPreview(pointerId: Int) {
+        overlayPointerIds.remove(pointerId)
+        previewOverlay.hide(pointerId)
+    }
+
+    /** Removes every floating preview bubble (key release, window hide, detach). */
+    fun dismissKeyPreviews() {
+        overlayPointerIds.clear()
+        previewOverlay.hideAll()
+    }
+
+    override fun onDetachedFromWindow() {
+        dismissKeyPreviews()
+        super.onDetachedFromWindow()
+    }
+
 
     fun setInputMode(mode: InputFieldPolicy.InputMode, showBar: Boolean) {
         val barChanged = (showSuggestionBar != showBar)
@@ -652,9 +725,11 @@ class QwertyKeyboardView(
             }
         }
 
-        // Floating key preview bubble on single letter tap (when accent popup is not active)
+        // Floating key preview bubble on single letter tap (when accent popup is not active).
+        // Keys already shown by the overlay window are skipped so a bubble is never duplicated.
         if (showKeyPreview && accentHostKey == null && !profile.isCoverScreen && !isNumericPad()) {
-            for (k in pressedKeys) {
+            for ((pid, k) in activePointers) {
+                if (pid in overlayPointerIds) continue
                 if (!k.isFunctional && k.code != "SPACE") {
                     drawKeyPreview(canvas, k, pal)
                 }
@@ -887,9 +962,10 @@ class QwertyKeyboardView(
         val popW = k.rect.width() * 1.28f
         val popH = k.rect.height() * 1.18f
         val cx = k.rect.centerX().coerceIn(popW / 2f + dp(4f), width - popW / 2f - dp(4f))
-        val bottom = k.rect.top - dp(4f)
-        val top = max(dp(2f), bottom - popH)
-        val rect = RectF(cx - popW / 2f, top, cx + popW / 2f, bottom)
+        val gap = dp(4f)
+        val above = k.rect.top - gap - popH
+        val top = if (above >= dp(2f)) above else k.rect.bottom + gap
+        val rect = RectF(cx - popW / 2f, top, cx + popW / 2f, top + popH)
         val rad = dp(8f)
 
         fillPaint.color = pal.popupBg
@@ -945,6 +1021,7 @@ class QwertyKeyboardView(
 
     private fun openAccentPopup(host: KeyBox, pointerId: Int) {
         val rawAccents = resolveLongPressChoices(host) ?: return
+        dismissKeyPreview(pointerId)  // The accent pill replaces the single-key bubble
         val upper = shiftState != ShiftState.OFF && host.code.length == 1 && host.code[0] in 'a'..'z'
         accentChoices = if (upper) rawAccents.map { it.uppercase() } else rawAccents
         accentHostKey = host
@@ -1085,6 +1162,7 @@ class QwertyKeyboardView(
                     for ((oldPid, oldKey) in toCommit) {
                         if (oldKey.code.length == 1 && oldKey.code[0] in 'a'..'z') {
                             cancelPendingLongPress()
+                            dismissKeyPreview(oldPid)
                             activePointers.remove(oldPid)
                             commitKey(oldKey, oldKey.rect.centerX(), oldKey.rect.centerY())
                         }
@@ -1094,6 +1172,7 @@ class QwertyKeyboardView(
                 val key = findKeyAt(x, y) ?: return true
                 activePointers[pid] = key
                 cancelPendingLongPress()
+                updateKeyPreview(pid, key)
 
                 when (key.code) {
                     "BACKSPACE" -> {
@@ -1150,6 +1229,7 @@ class QwertyKeyboardView(
                         if (key.code == "SYM1") {
                             val r = Runnable {
                                 if (activePointers[pid] == key) {
+                                    dismissKeyPreview(pid)
                                     activePointers.remove(pid)
                                     haptics.trigger(HapticFeedback.Kind.ACCENT_POPUP)
                                     layer = Layer.EMOJI
@@ -1258,6 +1338,7 @@ class QwertyKeyboardView(
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 cancelPendingLongPress()
+                dismissKeyPreview(pid)
 
                 if (pid == trackpadPointerId) {
                     trackpadActive = false
@@ -1306,6 +1387,7 @@ class QwertyKeyboardView(
                 cancelPendingLongPress()
                 handler.removeCallbacks(backspaceRepeatRunnable)
                 closeAccentPopup()
+                dismissKeyPreviews()
                 trackpadActive = false
                 trackpadSelecting = false
                 trackpadPointerId = -1

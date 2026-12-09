@@ -1,12 +1,17 @@
 package md.th0rgal.monolithkeyboard.ime
 
 import android.app.UiModeManager
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -21,11 +26,13 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InlineSuggestionsRequest
 import android.view.inputmethod.InlineSuggestionsResponse
 import android.view.inputmethod.InputConnection
 import android.widget.HorizontalScrollView
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.inline.InlinePresentationSpec
 import androidx.autofill.inline.UiVersions
@@ -61,6 +68,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var keyboardView: QwertyKeyboardView? = null
     private var inlineStripScroll: HorizontalScrollView? = null
     private var inlineStripContainer: LinearLayout? = null
+    private var passwordActions: LinearLayout? = null
     private var inlineSuggestionsActive: Boolean = false
     private var pendingInlineResponse: InlineSuggestionsResponse? = null
     private var inlineResponsePackage: String? = null
@@ -113,6 +121,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var hasActiveSelection: Boolean = false
     private var pendingBulkUndoText: String? = null
 
+    // iOS-style floating edit menu anchored to the current selection (double-tap on a word).
+    private var selectionToolbar: SelectionToolbarOverlay? = null
+    private var selectionToolbarEnabled: Boolean = true
+    private var lastCursorAnchor: CursorAnchorInfo? = null
+    private var selStart: Int = -1
+    private var selEnd: Int = -1
+    private var cursorUpdatesRequested: Boolean = false
+    private val toolbarShowRunnable = Runnable { showSelectionToolbarNow() }
+    private val toolbarHideRunnable = Runnable { hideSelectionToolbar() }
+    private var toolbarAnchorRetries: Int = 0
+
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         refreshClipboardCache(forceFresh = true)
     }
@@ -127,6 +146,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         applyPreferences()
 
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        selectionToolbar = SelectionToolbarOverlay(this)
         try {
             clipboardManager?.addPrimaryClipChangedListener(clipChangedListener)
         } catch (_: Throwable) {
@@ -141,6 +161,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     override fun onDestroy() {
+        keyboardView?.dismissKeyPreviews()
+        hideSelectionToolbar()
+        selectionToolbar = null
         prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
         try {
             clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
@@ -186,6 +209,25 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         inlineStripScroll = stripScroll
         inlineStripContainer = stripContainer
         root.addView(stripScroll)
+        val vault = packageManager.getLaunchIntentForPackage(BITWARDEN_PACKAGE)
+        passwordActions = vault?.let { intent ->
+            LinearLayout(this).apply {
+                visibility = View.GONE
+                addView(Button(context).apply {
+                    setText(R.string.request_autofill)
+                    isAllCaps = false
+                    setOnClickListener { currentInputConnection?.performContextMenuAction(android.R.id.autofill) }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                addView(Button(context).apply {
+                    setText(R.string.open_bitwarden)
+                    isAllCaps = false
+                    setOnClickListener { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                root.addView(this, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, (48 * dp).toInt()
+                ))
+            }
+        }
 
         val view = QwertyKeyboardView(this, haptics, this)
         val profile = DisplayProfile.forContext(this, currentDisplay())
@@ -283,7 +325,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun shouldShowTopBar(): Boolean {
-        if (inlineSuggestionsActive) return false
+        if (inlineSuggestionsActive || PrivacyGuard.isPasswordField(currentInputEditorInfo)) return false
         if (hasActiveSelection) return true
         if (activeUndoEditLabel() != null) return true
         if (activeSmartPasteLabel() != null) return true
@@ -291,11 +333,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun refreshTopBarState() {
+        updatePasswordActions(currentInputEditorInfo)
         val kv = keyboardView ?: return
         kv.setHasActiveSelection(hasActiveSelection)
         kv.setUndoEditLabel(activeUndoEditLabel())
         kv.setSmartPasteLabel(activeSmartPasteLabel())
         kv.setInputMode(currentInputMode, showBar = shouldShowTopBar())
+    }
+
+    private fun updatePasswordActions(info: EditorInfo?) {
+        passwordActions?.visibility = if (!inlineSuggestionsActive && PrivacyGuard.isPasswordField(info)
+            && info?.packageName != BITWARDEN_PACKAGE) View.VISIBLE else View.GONE
     }
 
     private fun hasFreshInlineResponse(): Boolean {
@@ -421,15 +469,19 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val dp = resources.displayMetrics.density
         val isDark = isSystemDarkMode()
         val stripBg = if (isDark) 0xFF1C1A18.toInt() else 0xFFF3EFEA.toInt()
-        val chipH = (38 * dp).toInt()
 
         val renderAction = {
             if (inlineResponseSeq.get() == seq) {
                 container.removeAllViews()
+                inlineSuggestionsActive = false
+                scroll.visibility = View.GONE
+                refreshTopBarState()
                 scroll.setBackgroundColor(stripBg)
                 var added = 0
                 for (suggestion in suggestions) {
                     try {
+                        val spec = suggestion.info.inlinePresentationSpec
+                        val chipH = (38 * dp).toInt().coerceIn(spec.minSize.height, spec.maxSize.height)
                         suggestion.inflate(
                             this,
                             Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH),
@@ -480,19 +532,23 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (inlineResponsePackage == null && (inlineSuggestionsActive || pendingInlineResponse != null)) {
             inlineResponsePackage = nextPkg
         }
-        // Only clear inline suggestions when switching to a genuinely different app outside the
-        // fresh-response grace window. Within the same app (e.g. Jetpack Compose virtual EditTexts
+        // Clear inline suggestions when switching apps. Within the same app (e.g. Jetpack Compose virtual EditTexts
         // in Santander calling restartInput with updated inputType/imeOptions), Android Autofill
         // explicitly sends an empty InlineSuggestionsResponse when focus leaves the field.
         val switchedPackage = nextPkg != null && inlineResponsePackage != null && nextPkg != inlineResponsePackage
-        val shouldClearInline = switchedPackage && !hasFreshInlineResponse()
-        configureForEditorInfo(attribute, clearInline = shouldClearInline)
+        hideSelectionToolbar()
+        lastCursorAnchor = null
+        cursorUpdatesRequested = false
+        selStart = -1
+        selEnd = -1
+        configureForEditorInfo(attribute, clearInline = switchedPackage)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         // Never wipe Bitwarden/Passkey inline suggestions when the input view opens or rebinds
         configureForEditorInfo(info, clearInline = false)
+        requestCursorAnchorUpdates()
         pendingInlineResponse?.let { queued ->
             if (inlineStripContainer != null && inlineStripScroll != null) {
                 pendingInlineResponse = null
@@ -508,6 +564,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         val nowSelected = (newSelStart >= 0 && newSelEnd >= 0 && newSelStart != newSelEnd)
+        val rangeChanged = (newSelStart != selStart) || (newSelEnd != selEnd)
+        selStart = newSelStart
+        selEnd = newSelEnd
         if (nowSelected != hasActiveSelection) {
             hasActiveSelection = nowSelected
             refreshTopBarState()
@@ -518,6 +577,221 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         }
         if (composing.isEmpty()) {
             updateAutoCapitalization()
+        }
+        if (nowSelected) {
+            // Double-tap on a word (or drag of a selection handle) -> iOS-style floating menu.
+            if (!cursorUpdatesRequested) requestCursorAnchorUpdates()
+            if (rangeChanged) scheduleSelectionToolbar(SELECTION_TOOLBAR_SHOW_DELAY_MS)
+        } else {
+            hideSelectionToolbar()
+        }
+    }
+
+    override fun onUpdateCursorAnchorInfo(cursorAnchorInfo: CursorAnchorInfo) {
+        super.onUpdateCursorAnchorInfo(cursorAnchorInfo)
+        lastCursorAnchor = cursorAnchorInfo
+        // Only follow the selection handles while the menu is already up; never pop it here.
+        if (hasActiveSelection && selectionToolbar?.isShowing() == true) {
+            scheduleSelectionToolbar(SELECTION_TOOLBAR_REPOSITION_DELAY_MS)
+        }
+    }
+
+    private fun requestCursorAnchorUpdates() {
+        val ic = currentInputConnection ?: return
+        cursorUpdatesRequested = try {
+            ic.requestCursorUpdates(
+                InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun scheduleSelectionToolbar(delayMs: Long) {
+        toolbarAnchorRetries = 0
+        mainHandler.removeCallbacks(toolbarShowRunnable)
+        mainHandler.postDelayed(toolbarShowRunnable, delayMs)
+        mainHandler.removeCallbacks(toolbarHideRunnable)
+        mainHandler.postDelayed(toolbarHideRunnable, SELECTION_TOOLBAR_TIMEOUT_MS)
+    }
+
+    private fun hideSelectionToolbar() {
+        mainHandler.removeCallbacks(toolbarShowRunnable)
+        mainHandler.removeCallbacks(toolbarHideRunnable)
+        toolbarAnchorRetries = 0
+        selectionToolbar?.hide()
+    }
+
+    private fun showSelectionToolbarNow() {
+        val toolbar = selectionToolbar ?: return
+        if (!selectionToolbarEnabled || !hasActiveSelection) {
+            toolbar.hide()
+            return
+        }
+        if (selStart < 0 || selEnd < 0 || selStart == selEnd) {
+            toolbar.hide()
+            return
+        }
+        if (composing.isNotEmpty() || !isInputViewShown) {
+            toolbar.hide()
+            return
+        }
+        val anchorView = keyboardView ?: return
+        if (!anchorView.isAttachedToWindow) return
+        if (!toolbar.isAvailable()) return
+        if (lastCursorAnchor == null && toolbarAnchorRetries < MAX_ANCHOR_RETRIES) {
+            // Editors publish cursor anchor info asynchronously: give it a few chances.
+            toolbarAnchorRetries++
+            mainHandler.postDelayed(toolbarShowRunnable, SELECTION_TOOLBAR_ANCHOR_RETRY_MS)
+            return
+        }
+        val rect = selectionRectOnScreen()
+        if (rect == null) {
+            // No usable anchor bounds from this editor: keep the keyboard's own edit bar.
+            toolbar.hide()
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        val isDark = isSystemDarkMode()
+        val style = SelectionToolbarOverlay.Style(
+            bg = if (isDark) 0xFF463E38.toInt() else 0xFFFFFFFF.toInt(),
+            border = if (isDark) 0xFF5E554F.toInt() else 0xFFDBD4CC.toInt(),
+            divider = if (isDark) 0xFF5E554F.toInt() else 0xFFE4DED7.toInt(),
+            text = if (isDark) 0xFFF5F1EE.toInt() else 0xFF1E1B18.toInt(),
+            pressedBg = if (isDark) 0xFF5E554F.toInt() else 0xFFEFE8E0.toInt(),
+            textSizePx = 14.5f * density,
+            cornerPx = 10f * density,
+            strokePx = 1.2f * density,
+            shadowPx = 3f * density
+        )
+        val labels = listOf(
+            getString(R.string.selection_toolbar_cut),
+            getString(R.string.selection_toolbar_copy),
+            getString(R.string.selection_toolbar_paste),
+            getString(R.string.selection_toolbar_select_all)
+        )
+        toolbar.show(anchorView, rect, style, labels) { action -> onSelectionToolbarAction(action) }
+    }
+
+    /**
+     * Display-space bounds of the current selection, from the editor's cursor anchor info.
+     *
+     * [CursorAnchorInfo] publishes character bounds and the insertion marker in the editor's
+     * *local* coordinates, so [CursorAnchorInfo.getMatrix] is applied to reach screen coordinates
+     * (the overlay window is positioned in display coordinates).
+     *
+     * Stock `TextView` only publishes character bounds for the *composing* text, so a plain
+     * double-tap selection is normally anchored on the insertion marker (which `TextView` reports
+     * at `selectionStart`) with an estimated selection width.
+     */
+    private fun selectionRectOnScreen(): Rect? {
+        val info = lastCursorAnchor ?: return null
+        val start = minOf(selStart, selEnd)
+        val end = maxOf(selStart, selEnd)
+        if (end <= start) return null
+
+        val matrix: Matrix? = try {
+            info.matrix
+        } catch (_: Throwable) {
+            null
+        }
+
+        val first = info.getCharacterBounds(start)?.let { toScreenRectF(it, matrix) }
+        val last = info.getCharacterBounds(end - 1)?.let { toScreenRectF(it, matrix) }
+        if (first != null && last != null) {
+            val sameLine = kotlin.math.abs(first.bottom - last.bottom) <= (first.height() * 0.5f)
+            return if (sameLine) {
+                rectOnScreen(
+                    minOf(first.left, last.left),
+                    minOf(first.top, last.top),
+                    maxOf(first.right, last.right),
+                    maxOf(first.bottom, last.bottom)
+                )
+            } else {
+                // Multi-line selection: anchor on the first line so the menu never covers the rest.
+                rectOnScreen(first.left, first.top, maxOf(first.right, last.right), first.bottom)
+            }
+        }
+        if (first != null) return rectOnScreen(first)
+        if (last != null) return rectOnScreen(last)
+
+        // Only the caret marker is available: estimate the selection width from the line height.
+        val markerX = info.insertionMarkerHorizontal
+        val markerTop = info.insertionMarkerTop
+        val markerBottom = info.insertionMarkerBottom
+        if (markerX.isNaN() || markerTop.isNaN() || markerBottom.isNaN()) return null
+        if (markerBottom <= markerTop) return null
+        val marker = toScreenRectF(RectF(markerX, markerTop, markerX, markerBottom), matrix)
+        val lineHeight = marker.height()
+        if (lineHeight <= 0f) return null
+        val charWidth = lineHeight * APPROX_CHAR_WIDTH_RATIO
+        val approxWidth = (charWidth * (end - start).coerceAtMost(MAX_APPROX_CHARS))
+            .coerceAtLeast(charWidth * 2f)
+        val left = if (selStart <= selEnd) marker.left else marker.right - approxWidth
+        return rectOnScreen(left, marker.top, left + approxWidth, marker.bottom)
+    }
+
+    /** Maps an editor-local [RectF] to screen coordinates in place (no-op without a matrix). */
+    private fun toScreenRectF(rect: RectF, matrix: Matrix?): RectF {
+        if (matrix != null) {
+            try {
+                matrix.mapRect(rect)
+            } catch (_: Throwable) {
+            }
+        }
+        return rect
+    }
+
+    private fun rectOnScreen(r: RectF): Rect =
+        rectOnScreen(r.left, r.top, r.right, r.bottom)
+
+    private fun rectOnScreen(left: Float, top: Float, right: Float, bottom: Float): Rect = Rect(
+        kotlin.math.floor(left).toInt(),
+        kotlin.math.floor(top).toInt(),
+        kotlin.math.ceil(right).toInt(),
+        kotlin.math.ceil(bottom).toInt()
+    )
+
+    private fun onSelectionToolbarAction(action: SelectionToolbarOverlay.Action) {
+        when (action) {
+            SelectionToolbarOverlay.Action.CUT -> {
+                onEditAction(QwertyKeyboardView.EditAction.CUT)
+                hideSelectionToolbar()
+            }
+            SelectionToolbarOverlay.Action.COPY -> {
+                onEditAction(QwertyKeyboardView.EditAction.COPY)
+                hideSelectionToolbar()
+            }
+            SelectionToolbarOverlay.Action.PASTE -> {
+                onEditAction(QwertyKeyboardView.EditAction.PASTE)
+                hideSelectionToolbar()
+            }
+            SelectionToolbarOverlay.Action.SELECT_ALL -> {
+                onEditAction(QwertyKeyboardView.EditAction.SELECT_ALL)
+                // Keep the menu up next to the freshly selected text.
+                scheduleSelectionToolbar(SELECTION_TOOLBAR_SHOW_DELAY_MS)
+            }
+        }
+    }
+
+    private fun setClipboardText(text: String) {
+        try {
+            val cm = clipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText("Monolith", text))
+            refreshClipboardCache(forceFresh = true)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun readClipboardText(): String? {
+        return try {
+            val cm = clipboardManager ?: return null
+            val clip = cm.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            clip.getItemAt(0)?.coerceToText(this)?.toString()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -542,6 +816,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (clearInline) {
             clearInlineSuggestions("package_switch")
         }
+        updatePasswordActions(attribute)
         refreshClipboardCache(forceFresh = false)
         val showBar = shouldShowTopBar()
         keyboardView?.let { kv ->
@@ -568,6 +843,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         hasActiveSelection = false
         pendingBulkUndoText = null
         clearComposingState()
+        hideSelectionToolbar()
         // Android calls onFinishInput() right before onStartInput(restarting=false) during
         // Jetpack Compose / WebView input rebinds; preserve fresh or pending inline autofill
         // responses across that transition and clear when the IME window actually hides.
@@ -583,9 +859,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        keyboardView?.dismissKeyPreviews()
+        hideSelectionToolbar()
         if (!hasFreshInlineResponse()) {
             clearInlineSuggestions("window_hidden")
         }
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        keyboardView?.dismissKeyPreviews()
+        hideSelectionToolbar()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -604,6 +888,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
         engine.setSubtletyPreset(prefs.getInt(KEY_SUBTLETY_PRESET, 1))
         keyboardView?.setShowKeyPreview(prefs.getBoolean(KEY_KEY_PREVIEW, true))
+        selectionToolbarEnabled = prefs.getBoolean(KEY_SELECTION_TOOLBAR, true)
+        if (!selectionToolbarEnabled) hideSelectionToolbar()
         updateSpacebarBadge()
     }
 
@@ -698,6 +984,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onLetterTap(char: Char, normX: Float, normY: Float, dtMs: Int) {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         flushPendingUndoAsAccepted()
         if (pendingBulkUndoText != null || !recentClipConsumed) {
             pendingBulkUndoText = null
@@ -714,6 +1001,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onDirectText(text: String) {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         flushPendingUndoAsAccepted()
         if (pendingBulkUndoText != null || !recentClipConsumed) {
             pendingBulkUndoText = null
@@ -752,6 +1040,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onSpace() {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         val now = System.currentTimeMillis()
 
         if (composing.isNotEmpty()) {
@@ -856,6 +1145,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onBackspace() {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         lastSpaceMs = 0L
 
         // 1. Instant iOS-style undo if Backspace is pressed right after an autocorrection!
@@ -917,6 +1207,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onDeleteWord() {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         pendingUndo = null
         if (composing.isNotEmpty()) {
             val removed = composing.toString()
@@ -944,6 +1235,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onEnter() {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         flushPendingUndoAsAccepted()
         if (composing.isNotEmpty()) {
             commitComposingWord(ic, trailingDelim = "")
@@ -965,6 +1257,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onMoveCursor(dx: Int, dy: Int, selecting: Boolean) {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             clearComposingState()
@@ -1009,20 +1302,27 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         when (action) {
             QwertyKeyboardView.EditAction.CUT -> {
                 val selected = ic.getSelectedText(0)?.toString()
-                if (ic.performContextMenuAction(android.R.id.cut)) {
-                    if (!selected.isNullOrEmpty()) pendingBulkUndoText = selected
-                    hasActiveSelection = false
-                    refreshTopBarState()
+                if (!ic.performContextMenuAction(android.R.id.cut) && !selected.isNullOrEmpty()) {
+                    // Editors that ignore the context-menu action: copy ourselves, then delete.
+                    setClipboardText(selected)
+                    ic.commitText("", 1)
                 }
+                if (!selected.isNullOrEmpty()) pendingBulkUndoText = selected
+                hasActiveSelection = false
+                refreshTopBarState()
             }
             QwertyKeyboardView.EditAction.COPY -> {
-                ic.performContextMenuAction(android.R.id.copy)
+                val selected = ic.getSelectedText(0)?.toString()
+                if (!ic.performContextMenuAction(android.R.id.copy) && !selected.isNullOrEmpty()) {
+                    setClipboardText(selected)
+                }
                 hasActiveSelection = false
                 refreshClipboardCache(forceFresh = true)
             }
             QwertyKeyboardView.EditAction.PASTE -> {
                 if (!ic.performContextMenuAction(android.R.id.paste)) {
-                    recentClipText?.let { ic.commitText(it, 1) }
+                    val clip = readClipboardText() ?: recentClipText
+                    if (!clip.isNullOrEmpty()) ic.commitText(clip, 1)
                 }
                 recentClipConsumed = true
                 hasActiveSelection = false
@@ -1034,7 +1334,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                     ic.finishComposingText()
                     clearComposingState()
                 }
-                ic.performContextMenuAction(android.R.id.selectAll)
+                if (!ic.performContextMenuAction(android.R.id.selectAll)) {
+                    val before = ic.getTextBeforeCursor(MAX_SELECTION_SCAN, 0)?.length ?: 0
+                    val after = ic.getTextAfterCursor(MAX_SELECTION_SCAN, 0)?.length ?: 0
+                    if (before + after > 0) ic.setSelection(0, before + after)
+                }
                 hasActiveSelection = true
                 refreshTopBarState()
             }
@@ -1050,6 +1354,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onSmartPasteTap() {
         val ic = currentInputConnection ?: return
+        hideSelectionToolbar()
         val clip = recentClipText ?: return
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
@@ -1239,8 +1544,19 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     companion object {
         private const val TAG_INLINE = "MonolithInline"
+        private const val BITWARDEN_PACKAGE = "com.x8bit.bitwarden"
         private const val MAX_INLINE_SUGGESTIONS = 6
         private const val INLINE_REBIND_GRACE_MS = 1500L
+        private const val SELECTION_TOOLBAR_SHOW_DELAY_MS = 140L
+        private const val SELECTION_TOOLBAR_REPOSITION_DELAY_MS = 60L
+        private const val SELECTION_TOOLBAR_ANCHOR_RETRY_MS = 90L
+        private const val MAX_ANCHOR_RETRIES = 4
+        private const val SELECTION_TOOLBAR_TIMEOUT_MS = 12_000L
+        private const val MAX_SELECTION_SCAN = 100_000
+        // Selection width estimate when the editor only publishes the caret marker:
+        // average Latin advance is ~0.5 of the line height.
+        private const val APPROX_CHAR_WIDTH_RATIO = 0.5f
+        private const val MAX_APPROX_CHARS = 24
         const val PREFS_NAME = "monolith_keyboard_prefs"
         const val KEY_AUTOCORRECT_ENABLED = "autocorrect_enabled"
         const val KEY_AUTO_CAP = "auto_cap"
@@ -1248,6 +1564,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         const val KEY_HAPTIC_ENABLED = "haptic_enabled"
         const val KEY_HAPTIC_STRENGTH = "haptic_strength"
         const val KEY_KEY_PREVIEW = "key_preview"
+        const val KEY_SELECTION_TOOLBAR = "selection_toolbar"
         const val KEY_TELEMETRY_ENABLED = "local_telemetry_enabled"
         const val KEY_SUBTLETY_PRESET = "subtlety_preset"
     }

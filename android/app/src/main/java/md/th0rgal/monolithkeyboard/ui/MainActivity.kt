@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var syncStatusView: TextView
     private lateinit var scratchpad: EditText
     private lateinit var doubleTapDetector: GestureDetector
+    private lateinit var overlayStatusView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,6 +157,24 @@ class MainActivity : AppCompatActivity() {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
             })
+            addView(makeButton("3. Autoriser l'aperçu au-dessus des apps") {
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: Throwable) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                }
+            })
+            overlayStatusView = TextView(this@MainActivity).apply {
+                textSize = 12.5f
+                setTextColor(muted)
+                setPadding(0, px(8), 0, 0)
+            }
+            addView(overlayStatusView)
         })
 
         // Live test scratchpad
@@ -280,6 +299,7 @@ class MainActivity : AppCompatActivity() {
             addToggle("Majuscule automatique", MonolithImeService.KEY_AUTO_CAP, true)
             addToggle("Double-espace = point", MonolithImeService.KEY_DOUBLE_SPACE_PERIOD, true)
             addToggle("Aperçu flottant des touches", MonolithImeService.KEY_KEY_PREVIEW, true)
+            addToggle("Menu flottant de sélection (double-tap)", MonolithImeService.KEY_SELECTION_TOOLBAR, true)
             addToggle("Retour haptique", MonolithImeService.KEY_HAPTIC_ENABLED, true)
 
             val initPct = (prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f) * 100).toInt()
@@ -447,6 +467,7 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         refreshStats()
+        refreshOverlayStatus()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -464,6 +485,25 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStats()
+        refreshOverlayStatus()
+    }
+
+    /**
+     * The floating key preview needs "Display over other apps". Without it the keyboard falls
+     * back to an in-keyboard bubble, which is clipped by the keyboard window (i.e. under the finger).
+     */
+    private fun refreshOverlayStatus() {
+        if (!::overlayStatusView.isInitialized) return
+        val granted = try {
+            Settings.canDrawOverlays(this)
+        } catch (_: Throwable) {
+            false
+        }
+        overlayStatusView.text = if (granted) {
+            "Aperçu flottant : actif (bulle au-dessus de la touche, par-dessus l'app)"
+        } else {
+            "Aperçu flottant : permission manquante — la bulle reste dans le clavier, sous le doigt."
+        }
     }
 
     override fun onDestroy() {
