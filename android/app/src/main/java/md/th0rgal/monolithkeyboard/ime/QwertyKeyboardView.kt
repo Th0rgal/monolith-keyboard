@@ -131,6 +131,33 @@ class QwertyKeyboardView(
     private val previewOverlay = KeyPreviewOverlay(context)
     private val overlayPointerIds = HashSet<Int>()
 
+    /**
+     * Transparent, non-touchable strip above the keyboard inside the IME window (see
+     * [ImeRootLayout] and MonolithImeService.onComputeInsets). When the parent is an
+     * [ImeRootLayout], it draws the key preview and accent popup over everything via
+     * [drawFloating], so they can extend above the keys into that strip.
+     */
+    var headroomView: View? = null
+
+    private fun parentDrawsFloating(): Boolean = parent is ImeRootLayout
+
+    /** Height of the transparent strip above the keyboard. */
+    fun previewHeadroomPx(): Int {
+        if (profile.isCoverScreen) return 0
+        val keyPreview = dp(profile.keyHeightDp) * 1.18f + dp(8f)
+        val accentPopup = dp(46f) + dp(10f)
+        return max(keyPreview, accentPopup).toInt()
+    }
+
+    /** Vertical space above this view, inside the IME window, that floating elements may use. */
+    private fun roomAbovePx(): Float = if (parentDrawsFloating()) max(0, top).toFloat() else 0f
+
+    override fun invalidate() {
+        super.invalidate()
+        // The floating layer is drawn by the parent: refresh its display list too.
+        (parent as? ImeRootLayout)?.invalidate()
+    }
+
     private val keys = ArrayList<KeyBox>(40)
     private val suggestionRects = ArrayList<RectF>(3)
     private val letterGridRect = RectF()
@@ -243,6 +270,7 @@ class QwertyKeyboardView(
         profile = newProfile
         bottomInsetPx = bottomInset
         requestLayout()
+        headroomView?.requestLayout()
         if (width > 0) {
             rebuildKeys(width)
             invalidate()
@@ -298,6 +326,7 @@ class QwertyKeyboardView(
     }
 
     fun setShowKeyPreview(enabled: Boolean) {
+        if (showKeyPreview != enabled) headroomView?.requestLayout()
         showKeyPreview = enabled
         if (!enabled) dismissKeyPreviews()
     }
@@ -725,6 +754,17 @@ class QwertyKeyboardView(
             }
         }
 
+        // Inside an ImeRootLayout the parent draws the floating layer over everything (so it
+        // can rise above the keys); otherwise draw it here, clipped to the keyboard.
+        if (!parentDrawsFloating()) drawFloating(canvas)
+    }
+
+    /**
+     * Key preview bubbles and the long-press accent popup, in this view's coordinates.
+     * They may extend above y = 0 by up to [roomAbovePx].
+     */
+    fun drawFloating(canvas: Canvas) {
+        val pal = currentPalette()
         // Floating key preview bubble on single letter tap (when accent popup is not active).
         // Keys already shown by the overlay window are skipped so a bubble is never duplicated.
         if (showKeyPreview && accentHostKey == null && !profile.isCoverScreen && !isNumericPad()) {
@@ -964,7 +1004,9 @@ class QwertyKeyboardView(
         val cx = k.rect.centerX().coerceIn(popW / 2f + dp(4f), width - popW / 2f - dp(4f))
         val gap = dp(4f)
         val above = k.rect.top - gap - popH
-        val top = if (above >= dp(2f)) above else k.rect.bottom + gap
+        // The transparent headroom strip above the keyboard (roomAbovePx) keeps the bubble
+        // above the finger for the top row. Only without it does it flip below the key.
+        val top = if (above >= dp(2f) - roomAbovePx()) above else k.rect.bottom + gap
         val rect = RectF(cx - popW / 2f, top, cx + popW / 2f, top + popH)
         val rad = dp(8f)
 
@@ -1036,7 +1078,7 @@ class QwertyKeyboardView(
         val totalW = itemW * accentChoices.size + dp(8f)
         val left = (host.rect.centerX() - totalW / 2f).coerceIn(dp(4f), max(dp(4f), width - totalW - dp(4f)))
         val bottom = host.rect.top - dp(6f)
-        val top = max(dp(2f), bottom - itemH)
+        val top = max(dp(2f) - roomAbovePx(), bottom - itemH)
         accentPopupRect.set(left, top, left + totalW, top + itemH)
 
         accentItemRects.clear()

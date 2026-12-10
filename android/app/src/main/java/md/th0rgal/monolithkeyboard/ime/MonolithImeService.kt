@@ -46,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.max
 import md.th0rgal.monolithkeyboard.R
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.engine.TouchSample
@@ -66,6 +67,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private lateinit var telemetry: TypingTelemetryDb
     private lateinit var prefs: SharedPreferences
     private var keyboardView: QwertyKeyboardView? = null
+    private var previewHeadroom: View? = null
+    private var inputRoot: View? = null
+    private val insetLoc = IntArray(2)
     private var inlineStripScroll: HorizontalScrollView? = null
     private var inlineStripContainer: LinearLayout? = null
     private var passwordActions: LinearLayout? = null
@@ -177,8 +181,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     override fun onCreateInputView(): View {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = ImeRootLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -208,6 +211,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         }
         inlineStripScroll = stripScroll
         inlineStripContainer = stripContainer
+        // Created early so the transparent preview strip can sit above everything else.
+        val view = QwertyKeyboardView(this, haptics, this)
+        val headroom = PreviewHeadroomView(this, view)
+        view.headroomView = headroom
+        root.keyboard = view
+        previewHeadroom = headroom
+        inputRoot = root
+        root.addView(
+            headroom,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
         root.addView(stripScroll)
         val vault = packageManager.getLaunchIntentForPackage(BITWARDEN_PACKAGE)
         passwordActions = vault?.let { intent ->
@@ -229,7 +243,6 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             }
         }
 
-        val view = QwertyKeyboardView(this, haptics, this)
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
         view.updateProfile(profile)
@@ -257,6 +270,27 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             renderInlineSuggestionsResponse(queued)
         }
         return root
+    }
+
+    /**
+     * The transparent preview strip at the top of the input view (PreviewHeadroomView) is not
+     * part of the keyboard for the app: it is left out of the content/visible insets (the app
+     * is not pushed up by it) and out of the touchable region (taps there reach the app).
+     */
+    override fun onComputeInsets(outInsets: InputMethodService.Insets) {
+        super.onComputeInsets(outInsets)
+        val headroom = previewHeadroom ?: return
+        val root = inputRoot ?: return
+        if (isFullscreenMode || !headroom.isShown || headroom.height <= 0 || !root.isShown) return
+        val extra = headroom.height
+        outInsets.contentTopInsets += extra
+        outInsets.visibleTopInsets += extra
+        root.getLocationInWindow(insetLoc)
+        val decor = window?.window?.decorView
+        val right = max(root.width, decor?.width ?: 0)
+        val bottom = max(insetLoc[1] + root.height, decor?.height ?: 0)
+        outInsets.touchableInsets = InputMethodService.Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(0, insetLoc[1] + extra, right, bottom)
     }
 
     private fun isSystemDarkMode(): Boolean {
