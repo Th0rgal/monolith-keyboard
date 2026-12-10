@@ -530,9 +530,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                                 return@inflate
                             }
                             inlineView.isZOrderedOnTop = true
+                            val existingLp = inlineView.layoutParams
+                            val chipW = existingLp?.width?.takeIf { it > 0 } ?: ViewGroup.LayoutParams.WRAP_CONTENT
+                            val chipHeight = existingLp?.height?.takeIf { it > 0 } ?: chipH
                             val lp = LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                                chipH
+                                chipW,
+                                chipHeight
                             ).apply {
                                 marginEnd = (8 * dp).toInt()
                             }
@@ -544,7 +547,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                                 refreshTopBarState()
                             }
                             added++
-                            Log.d(TAG_INLINE, "inflated chip #$added (pinned=${suggestion.info.isPinned})")
+                            Log.d(TAG_INLINE, "inflated chip #$added (pinned=${suggestion.info.isPinned} size=${chipW}x${chipHeight})")
                         }
                     } catch (e: Exception) {
                         Log.w(TAG_INLINE, "suggestion.inflate failed", e)
