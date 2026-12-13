@@ -103,9 +103,13 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     // Composing word buffer & spatial touch samples
     private val composing = StringBuilder()
     private val composingTouches = ArrayList<TouchSample>(24)
+    private var composingTarget: EditTarget? = null
+    private var suggestionTarget: EditTarget? = null
+    private var offeredSuggestions: List<String> = emptyList()
 
     // Instant Backspace undo state (right after an autocorrection + space/punct)
     private data class UndoState(
+        val target: EditTarget,
         val rawWord: String,
         val correctedWord: String,
         val trailingDelim: String,
@@ -115,6 +119,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     )
     private var pendingUndo: UndoState? = null
     private var lastSpaceMs: Long = 0L
+    private var spaceTarget: EditTarget? = null
     private var committedWordsSinceSave: Int = 0
 
     // iOS-style Smart Paste + Contextual Selection + Bulk-Delete Undo state
@@ -124,7 +129,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private var recentClipMs: Long = 0L
     private var recentClipConsumed: Boolean = false
     private var hasActiveSelection: Boolean = false
-    private var pendingBulkUndoText: String? = null
+    private class BulkUndo(val target: EditTarget, val text: String)
+    private var pendingBulkUndo: BulkUndo? = null
 
     // iOS-style floating edit menu anchored to the current selection (double-tap on a word).
     private var selectionToolbar: SelectionToolbarOverlay? = null
@@ -353,9 +359,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun activeUndoEditLabel(): String? {
-        val bulk = pendingBulkUndoText?.trim().orEmpty()
+        val bulk = pendingBulkUndo?.text?.trim().orEmpty()
         if (bulk.isEmpty() || hasActiveSelection) return null
-        val preview = if (bulk.length > 18) bulk.take(17) + "…" else bulk
+        val preview = if (bulk.codePointCount(0, bulk.length) > 18) bulk.take(bulk.offsetByCodePoints(0, 17)) + "…" else bulk
         return "Undo \"$preview\""
     }
 
@@ -605,13 +611,22 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val rangeChanged = (newSelStart != selStart) || (newSelEnd != selEnd)
         selStart = newSelStart
         selEnd = newSelEnd
+        if (pendingUndo?.target?.acceptsSelection(newSelStart, newSelEnd) == false) pendingUndo = null
+        if (spaceTarget?.acceptsSelection(newSelStart, newSelEnd) == false) spaceTarget = null
+        if (pendingBulkUndo?.target?.acceptsSelection(newSelStart, newSelEnd) == false) {
+            pendingBulkUndo = null
+            refreshTopBarState()
+        }
+        if (suggestionTarget?.acceptsSelection(newSelStart, newSelEnd) == false) clearSuggestions()
         if (nowSelected != hasActiveSelection) {
             hasActiveSelection = nowSelected
             refreshTopBarState()
         }
-        if (composing.isNotEmpty() && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
+        if (composing.isNotEmpty() && (nowSelected || newSelStart < 0 ||
+                (newSelStart != candidatesEnd && composingTarget?.end != newSelStart))) {
             currentInputConnection?.finishComposingText()
             clearComposingState()
+            clearSuggestions()
         }
         if (composing.isEmpty()) {
             updateAutoCapitalization()
@@ -835,10 +850,12 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     private fun configureForEditorInfo(attribute: EditorInfo?, clearInline: Boolean = false) {
         currentInputMode = InputFieldPolicy.resolveInputMode(attribute)
+        spaceTarget = null
+        clearSuggestions()
         applyPreferences()
         clearComposingState()
         pendingUndo = null
-        pendingBulkUndoText = null
+        pendingBulkUndo = null
         hasActiveSelection = attribute != null &&
             attribute.initialSelStart >= 0 &&
             attribute.initialSelEnd >= 0 &&
@@ -869,7 +886,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             if (showBar && currentInputMode == InputFieldPolicy.InputMode.TEXT && autocorrectEnabled) {
                 val ctx = getContextBeforeCursor()
                 val next = engine.predictNextWords(ctx, 3)
-                kv.setSuggestions(next, highlightCenter = false)
+                showSuggestions(next, currentInputConnection?.cursorWindow()?.target(""))
             } else {
                 kv.setSuggestions(emptyList(), highlightCenter = false)
             }
@@ -878,9 +895,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onFinishInput() {
         fieldAllowsLearning = false
+        spaceTarget = null
+        clearSuggestions()
         super.onFinishInput()
         hasActiveSelection = false
-        pendingBulkUndoText = null
+        pendingBulkUndo = null
         clearComposingState()
         hideSelectionToolbar()
         // Android calls onFinishInput() right before onStartInput(restarting=false) during
@@ -999,14 +1018,48 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun clearComposingState() {
+        composingTarget = null
         composing.setLength(0)
         composingTouches.clear()
+    }
+
+    private fun showSuggestions(items: List<String>, target: EditTarget?, highlight: Boolean = false) {
+        suggestionTarget = target
+        offeredSuggestions = if (target == null) emptyList() else items.take(3)
+        keyboardView?.setSuggestions(offeredSuggestions, highlightCenter = highlight)
+    }
+
+    private fun clearSuggestions() = showSuggestions(emptyList(), null)
+
+    private fun appendLetter(ic: InputConnection, text: String, touch: TouchSample?) {
+        val previous = composingTarget
+        clearSuggestions()
+        ic.beginBatchEdit()
+        try {
+            if (composing.isNotEmpty() && !ic.finishComposingText()) return
+            if (!autocorrectEnabled || previous == null) clearComposingState()
+            if (!autocorrectEnabled) {
+                ic.commitText(text, 1)
+                return
+            }
+            if (!ic.setComposingText(text, 1)) {
+                clearComposingState()
+                return
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+        val window = ic.cursorWindow()
+        if (previous != null && !previous.replacedBy(previous.suffix + text).matches(window)) clearComposingState()
+        composing.append(text)
+        if (touch != null) composingTouches.add(touch) else composingTouches.clear()
+        updateLiveSuggestions(window)
     }
 
     private fun flushPendingUndoAsAccepted() {
         val u = pendingUndo ?: return
         pendingUndo = null
-        if (loggingAllowed) {
+        if (loggingAllowed && u.target.matches(currentInputConnection?.cursorWindow())) {
             telemetry.logCorrection(
                 displayId = currentDisplayId,
                 appCategory = appCategory,
@@ -1025,35 +1078,29 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val ic = currentInputConnection ?: return
         hideSelectionToolbar()
         flushPendingUndoAsAccepted()
-        if (pendingBulkUndoText != null || !recentClipConsumed) {
-            pendingBulkUndoText = null
+        if (pendingBulkUndo != null || !recentClipConsumed) {
+            pendingBulkUndo = null
             recentClipConsumed = true
             refreshTopBarState()
         }
-        lastSpaceMs = 0L
+        spaceTarget = null
 
-        composing.append(char)
-        composingTouches.add(TouchSample(normX, normY, char.lowercaseChar(), dtMs))
-        ic.setComposingText(composing.toString(), 1)
-        updateLiveSuggestions()
+        appendLetter(ic, char.toString(), TouchSample(normX, normY, char.lowercaseChar(), dtMs))
     }
 
     override fun onDirectText(text: String) {
         val ic = currentInputConnection ?: return
         hideSelectionToolbar()
         flushPendingUndoAsAccepted()
-        if (pendingBulkUndoText != null || !recentClipConsumed) {
-            pendingBulkUndoText = null
+        if (pendingBulkUndo != null || !recentClipConsumed) {
+            pendingBulkUndo = null
             recentClipConsumed = true
             refreshTopBarState()
         }
-        lastSpaceMs = 0L
+        spaceTarget = null
 
-        val isWordChar = text.length == 1 && (text[0].isLetter() || text[0] == '\'')
-        if (isWordChar) {
-            composing.append(text)
-            ic.setComposingText(composing.toString(), 1)
-            updateLiveSuggestions()
+        if (isWordInput(text, composing.isNotEmpty())) {
+            appendLetter(ic, text, null)
             return
         }
 
@@ -1061,17 +1108,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (composing.isNotEmpty()) {
             commitComposingWord(ic, trailingDelim = text)
         } else {
-            // Smart iOS punctuation spacing: pull back auto-trailing space before , . ! ? ; : )
-            val isPullbackPunct = text.length == 1 && text[0] in ",.!?;:)"
-            if (isPullbackPunct && lastSpaceMs > 0L) {
-                val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-                if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
-                    ic.deleteSurroundingText(1, 0)
-                    ic.commitText("$text ", 1)
-                    updateAutoCapitalization()
-                    return
-                }
-            }
+            clearSuggestions()
             ic.commitText(text, 1)
         }
         updateAutoCapitalization()
@@ -1080,66 +1117,69 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     override fun onSpace() {
         val ic = currentInputConnection ?: return
         hideSelectionToolbar()
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.uptimeMillis()
+        val previousSpace = spaceTarget
+        spaceTarget = null
 
         if (composing.isNotEmpty()) {
             commitComposingWord(ic, trailingDelim = " ")
+            if (autocorrectEnabled && doubleSpacePeriodEnabled) spaceTarget = ic.cursorWindow()?.spaceAfterWord()
             lastSpaceMs = now
             updateAutoCapitalization()
             return
         }
 
+        flushPendingUndoAsAccepted()
+        clearSuggestions()
         // Optional iOS double-space period
-        if (doubleSpacePeriodEnabled && lastSpaceMs > 0L && (now - lastSpaceMs) < 360L) {
-            val before = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
-            if (before.length >= 2 && before.endsWith(" ") && before[before.length - 2].isLetterOrDigit()) {
-                ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
-                lastSpaceMs = 0L
-                updateAutoCapitalization()
-                return
-            }
+        if (autocorrectEnabled && doubleSpacePeriodEnabled && previousSpace != null &&
+            now - lastSpaceMs in 0L..359L && previousSpace.matches(ic.cursorWindow())) {
+            if (!ic.replaceSuffix(previousSpace, ". ") && previousSpace.matches(ic.cursorWindow())) ic.commitText(" ", 1)
+            updateAutoCapitalization()
+            return
         }
 
-        flushPendingUndoAsAccepted()
-        ic.commitText(" ", 1)
+        if (!ic.commitText(" ", 1)) return
         lastSpaceMs = now
         updateAutoCapitalization()
         if (autocorrectEnabled) {
-            val preds = engine.predictNextWords(getContextBeforeCursor(), 3)
-            keyboardView?.setSuggestions(preds, highlightCenter = false)
+            val window = ic.cursorWindow() ?: return
+            if (doubleSpacePeriodEnabled) spaceTarget = window.spaceAfterWord()
+            val preds = engine.predictNextWords(window.before, 3)
+            showSuggestions(preds, window.target(""))
         }
     }
 
     private fun commitComposingWord(ic: InputConnection, trailingDelim: String) {
         val raw = composing.toString()
         val touches = ArrayList(composingTouches)
+        val target = composingTarget
         clearComposingState()
+        clearSuggestions()
+        pendingUndo = null
 
-        val fullBefore = getContextBeforeCursor()
-        val contextBefore = if (fullBefore.endsWith(raw)) {
-            fullBefore.dropLast(raw.length)
-        } else {
-            fullBefore
+        fun keepRaw(): Boolean {
+            if (!ic.finishComposingText() || hasActiveSelection || !ic.getSelectedText(0).isNullOrEmpty()) return false
+            return trailingDelim.isEmpty() || ic.commitText(trailingDelim, 1)
         }
-
-        // If the composing text is glued directly to a preceding letter/digit (e.g. mid-word
-        // edit or after backspacing into a word like "j'espè" + "re" or "To" + "ut"), never
-        // autocorrect the suffix as a standalone word.
-        val isMidWordFragment = contextBefore.lastOrNull()?.isLetterOrDigit() == true
-        if (!autocorrectEnabled || isMidWordFragment) {
-            ic.commitText(raw + trailingDelim, 1)
-            pendingUndo = null
+        val window = if (autocorrectEnabled) ic.cursorWindow() else null
+        if (window == null || target == null || !target.matches(window) || !window.standalone(raw)) {
+            keepRaw()
             return
         }
-
+        val contextBefore = window.before.dropLast(raw.length)
         val dec = engine.decideOnCommit(currentDisplayId, raw, touches, contextBefore)
 
         if (dec.wasAutocorrected && dec.commitText != raw) {
-            // Atomically replace composing text (even if the editor stripped the composing span)
-            replaceTextBeforeCursorAtomic(ic, raw, dec.commitText + trailingDelim)
+            val replacement = dec.commitText + trailingDelim
+            if (!ic.replaceSuffix(target, replacement)) {
+                if (target.matches(ic.cursorWindow())) keepRaw()
+                return
+            }
+            val corrected = target.replacedBy(replacement)
 
             pendingUndo = UndoState(
+                target = corrected,
                 rawWord = raw,
                 correctedWord = dec.commitText,
                 trailingDelim = trailingDelim,
@@ -1151,10 +1191,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             val bar = ArrayList<String>(3)
             bar.add("\"$raw\"")
             dec.suggestions.filter { it != raw }.take(2).forEach { bar.add(it) }
-            keyboardView?.setSuggestions(bar, highlightCenter = false)
+            showSuggestions(bar, corrected)
         } else {
-            ic.commitText(raw + trailingDelim, 1)
-            pendingUndo = null
+            if (!target.matches(ic.cursorWindow()) || !keepRaw()) return
+            if (!target.replacedBy(raw + trailingDelim).matches(ic.cursorWindow())) return
 
             // Online personal spatial calibration + private log
             if (loggingAllowed && touches.size == raw.length) {
@@ -1176,24 +1216,28 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 )
             }
             val next = engine.predictNextWords(contextBefore + raw + trailingDelim, 3)
-            keyboardView?.setSuggestions(next, highlightCenter = false)
+            showSuggestions(next, ic.cursorWindow()?.target(""))
         }
     }
 
     override fun onBackspace() {
         val ic = currentInputConnection ?: return
         hideSelectionToolbar()
-        lastSpaceMs = 0L
+        clearSuggestions()
+        spaceTarget = null
+        if (!ic.getSelectedText(0).isNullOrEmpty()) {
+            pendingUndo = null
+            clearComposingState()
+            if (ic.finishComposingText()) ic.commitText("", 1)
+            return
+        }
 
         // 1. Instant iOS-style undo if Backspace is pressed right after an autocorrection!
         val undo = pendingUndo
         if (undo != null && composing.isEmpty()) {
-            val expectedSuffix = undo.correctedWord + undo.trailingDelim
-            val tail = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
-            if (tail == expectedSuffix) {
-                ic.deleteSurroundingText(expectedSuffix.length, 0)
-                ic.commitText(undo.rawWord + undo.trailingDelim, 1)
-                pendingUndo = null
+            pendingUndo = null
+            if (undo.target.matches(ic.cursorWindow())) {
+                if (!ic.replaceSuffix(undo.target, undo.rawWord + undo.trailingDelim)) return
                 if (loggingAllowed) {
                     engine.recordReverted(undo.rawWord, undo.correctedWord)
                     telemetry.logCorrection(
@@ -1209,36 +1253,28 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                     )
                     telemetry.recordPersonalVocab(undo.rawWord, "reverted_protect")
                 }
-                keyboardView?.setSuggestions(listOf(undo.rawWord, undo.correctedWord), highlightCenter = false)
                 return
             }
-            pendingUndo = null
         }
 
         // 2. Delete inside current composing word
         if (composing.isNotEmpty()) {
-            composing.deleteCharAt(composing.length - 1)
-            if (composingTouches.isNotEmpty()) {
-                composingTouches.removeAt(composingTouches.lastIndex)
+            val target = composingTarget
+            val remaining = composing.substring(0, previousCodePointStart(composing))
+            if (target != null && target.matches(ic.cursorWindow())) {
+                if (!ic.replaceSuffix(target, remaining, remaining.isNotEmpty())) return
+                composing.setLength(remaining.length)
+                if (composingTouches.isNotEmpty()) composingTouches.removeAt(composingTouches.lastIndex)
+                if (remaining.isEmpty()) clearComposingState() else updateLiveSuggestions(ic.cursorWindow())
+                updateAutoCapitalization()
+                return
             }
-            if (composing.isEmpty()) {
-                ic.commitText("", 1)
-                keyboardView?.setSuggestions(emptyList(), highlightCenter = false)
-            } else {
-                ic.setComposingText(composing.toString(), 1)
-                updateLiveSuggestions()
-            }
-            updateAutoCapitalization()
-            return
+            clearComposingState()
+            if (!ic.finishComposingText()) return
         }
 
         // 3. Normal delete before cursor (respects selection if any)
-        val selected = ic.getSelectedText(0)
-        if (!selected.isNullOrEmpty()) {
-            ic.commitText("", 1)
-        } else {
-            ic.deleteSurroundingText(1, 0)
-        }
+        if (!hasActiveSelection) ic.deleteSurroundingTextInCodePoints(1, 0)
         updateAutoCapitalization()
     }
 
@@ -1246,25 +1282,31 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         val ic = currentInputConnection ?: return
         hideSelectionToolbar()
         pendingUndo = null
+        clearSuggestions()
+        if (currentInputMode == InputFieldPolicy.InputMode.PASSWORD) return
+        if (hasActiveSelection || !ic.getSelectedText(0).isNullOrEmpty()) return
+        val window = ic.cursorWindow() ?: return
+        val previous = pendingBulkUndo?.takeIf { it.target.matches(window) }?.text.orEmpty()
+        pendingBulkUndo = null
         if (composing.isNotEmpty()) {
             val removed = composing.toString()
+            val target = composingTarget
             clearComposingState()
-            ic.commitText("", 1)
-            pendingBulkUndoText = removed + (pendingBulkUndoText ?: "")
-            keyboardView?.setSuggestions(emptyList(), highlightCenter = false)
+            if (target == null || !ic.replaceSuffix(target, "")) {
+                ic.finishComposingText()
+                return
+            }
+            if (fieldAllowsLearning) pendingBulkUndo = BulkUndo(target.replacedBy(""), removed + previous)
             refreshTopBarState()
             return
         }
-        val before = ic.getTextBeforeCursor(48, 0)?.toString().orEmpty()
-        if (before.isEmpty()) return
-        var i = before.length - 1
-        while (i >= 0 && before[i].isWhitespace()) i--
-        while (i >= 0 && !before[i].isWhitespace()) i--
-        val delCount = before.length - (i + 1)
+        val before = window.before
+        val delCount = wordDeleteLength(before, 160)
         if (delCount > 0) {
             val removed = before.substring(before.length - delCount)
-            ic.deleteSurroundingText(delCount, 0)
-            pendingBulkUndoText = removed + (pendingBulkUndoText ?: "")
+            val target = window.target(removed) ?: return
+            if (!ic.replaceSuffix(target, "")) return
+            if (fieldAllowsLearning) pendingBulkUndo = BulkUndo(target.replacedBy(""), removed + previous)
             refreshTopBarState()
         }
         updateAutoCapitalization()
@@ -1277,6 +1319,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         if (composing.isNotEmpty()) {
             commitComposingWord(ic, trailingDelim = "")
         }
+        pendingUndo = null
+        clearSuggestions()
         val info = currentInputEditorInfo
         val imeOptions = info?.imeOptions ?: 0
         val action = imeOptions and EditorInfo.IME_MASK_ACTION
@@ -1294,13 +1338,14 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onMoveCursor(dx: Int, dy: Int, selecting: Boolean) {
         val ic = currentInputConnection ?: return
+        clearSuggestions()
         hideSelectionToolbar()
         if (composing.isNotEmpty()) {
             ic.finishComposingText()
             clearComposingState()
         }
         pendingUndo = null
-        pendingBulkUndoText = null
+        pendingBulkUndo = null
 
         fun sendNavKey(keyCode: Int, count: Int) {
             val steps = kotlin.math.abs(count).coerceAtMost(8)
@@ -1336,15 +1381,31 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onEditAction(action: QwertyKeyboardView.EditAction) {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
+        spaceTarget = null
+        clearSuggestions()
+        if (composing.isNotEmpty()) {
+            if (!ic.finishComposingText()) return
+            clearComposingState()
+        }
         when (action) {
             QwertyKeyboardView.EditAction.CUT -> {
                 val selected = ic.getSelectedText(0)?.toString()
+                val target = if (selected.isNullOrEmpty() || !fieldAllowsLearning) null else {
+                    ic.getSurroundingText(8, 8, 0)?.let {
+                        CursorWindow.afterCut(it.text.toString(), it.selectionStart, it.selectionEnd, it.offset, selected)
+                    }
+                }
+                pendingBulkUndo = null
                 if (!ic.performContextMenuAction(android.R.id.cut) && !selected.isNullOrEmpty()) {
                     // Editors that ignore the context-menu action: copy ourselves, then delete.
+                    if (!ic.finishComposingText() || ic.getSelectedText(0)?.toString() != selected) return
                     setClipboardText(selected)
-                    ic.commitText("", 1)
+                    if (!ic.commitText("", 1)) return
                 }
-                if (!selected.isNullOrEmpty()) pendingBulkUndoText = selected
+                if (target != null && selected != null && target.matches(ic.cursorWindow())) {
+                    pendingBulkUndo = BulkUndo(target, selected)
+                }
                 hasActiveSelection = false
                 refreshTopBarState()
             }
@@ -1363,14 +1424,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 }
                 recentClipConsumed = true
                 hasActiveSelection = false
-                pendingBulkUndoText = null
+                pendingBulkUndo = null
                 refreshTopBarState()
             }
             QwertyKeyboardView.EditAction.SELECT_ALL -> {
-                if (composing.isNotEmpty()) {
-                    ic.finishComposingText()
-                    clearComposingState()
-                }
                 if (!ic.performContextMenuAction(android.R.id.selectAll)) {
                     val before = ic.getTextBeforeCursor(MAX_SELECTION_SCAN, 0)?.length ?: 0
                     val after = ic.getTextAfterCursor(MAX_SELECTION_SCAN, 0)?.length ?: 0
@@ -1380,9 +1437,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 refreshTopBarState()
             }
             QwertyKeyboardView.EditAction.UNDO_EDIT -> {
-                val restore = pendingBulkUndoText ?: return
-                pendingBulkUndoText = null
-                ic.commitText(restore, 1)
+                val restore = pendingBulkUndo ?: return
+                pendingBulkUndo = null
+                if (!hasActiveSelection && composing.isEmpty() && restore.target.matches(ic.cursorWindow())) {
+                    ic.commitText(restore.text, 1)
+                }
                 refreshTopBarState()
                 updateAutoCapitalization()
             }
@@ -1391,40 +1450,43 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onSmartPasteTap() {
         val ic = currentInputConnection ?: return
+        pendingUndo = null
+        spaceTarget = null
+        clearSuggestions()
         hideSelectionToolbar()
         val clip = recentClipText ?: return
         if (composing.isNotEmpty()) {
-            ic.finishComposingText()
+            if (!ic.finishComposingText()) return
             clearComposingState()
         }
         if (!ic.performContextMenuAction(android.R.id.paste)) {
             ic.commitText(clip, 1)
         }
         recentClipConsumed = true
-        pendingBulkUndoText = null
+        pendingBulkUndo = null
         refreshTopBarState()
         updateAutoCapitalization()
     }
 
     override fun onSuggestionTap(index: Int, text: String) {
         val ic = currentInputConnection ?: return
-        val clean = text.removePrefix("\"").removeSuffix("\"")
+        val target = suggestionTarget ?: return
+        if (!autocorrectEnabled) return
+        val original = pendingUndo?.rawWord ?: composing.toString()
+        val clean = suggestionValue(offeredSuggestions, index, text, original) ?: return
+        clearSuggestions()
+        val window = ic.cursorWindow()
+        if (hasActiveSelection || window == null || !target.matches(window)) {
+            pendingUndo = null
+            return
+        }
 
         // 1. Tap any chip in the post-autocorrect bar (either quoted raw word to revert,
         //    or an alternative suggestion to replace the autocorrected word)
         val undo = pendingUndo
         if (undo != null && composing.isEmpty()) {
-            val expectedSuffix = undo.correctedWord + undo.trailingDelim
-            val tail = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
-            if (tail == expectedSuffix) {
-                ic.beginBatchEdit()
-                try {
-                    ic.deleteSurroundingText(expectedSuffix.length, 0)
-                    ic.commitText(clean + undo.trailingDelim, 1)
-                } finally {
-                    ic.endBatchEdit()
-                }
-                pendingUndo = null
+            pendingUndo = null
+            if (target == undo.target && ic.replaceSuffix(target, clean + undo.trailingDelim)) {
                 if (loggingAllowed && clean == undo.rawWord) {
                     engine.recordReverted(undo.rawWord, undo.correctedWord)
                 }
@@ -1446,18 +1508,17 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 }
                 updateAutoCapitalization()
                 val next = engine.predictNextWords(getContextBeforeCursor(), 3)
-                keyboardView?.setSuggestions(next, highlightCenter = false)
-                return
+                showSuggestions(next, ic.cursorWindow()?.target(""))
             }
-            pendingUndo = null
+            return
         }
 
-        // 2. Active composing word: atomically replace even if editor dropped composing span
         if (composing.isNotEmpty()) {
             val raw = composing.toString()
-            val ctx = getContextBeforeCursor().removeSuffix(raw)
+            if (target != composingTarget || !window.standalone(raw)) return
+            val ctx = window.before.dropLast(raw.length)
+            if (!ic.replaceSuffix(target, "$clean ")) return
             clearComposingState()
-            replaceTextBeforeCursorAtomic(ic, raw, "$clean ")
             if (loggingAllowed) {
                 telemetry.logCorrection(
                     displayId = currentDisplayId,
@@ -1472,79 +1533,25 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 )
             }
         } else {
-            // 3. Composing was cleared by onUpdateSelection while cursor is still attached to
-            //    the misspelled word (no trailing whitespace): replace that word instead of appending!
-            val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
-            val trailingLen = trailingWordLength(before)
-            if (trailingLen > 0) {
-                val trailingWord = before.substring(before.length - trailingLen)
-                replaceTextBeforeCursorAtomic(ic, trailingWord, "$clean ")
-            } else {
-                ic.commitText("$clean ", 1)
-            }
+            if (target.suffix.isNotEmpty() || !window.standalone("") || !ic.commitText("$clean ", 1)) return
         }
         updateAutoCapitalization()
         val next = engine.predictNextWords(getContextBeforeCursor(), 3)
-        keyboardView?.setSuggestions(next, highlightCenter = false)
-    }
-
-    private fun replaceTextBeforeCursorAtomic(
-        ic: android.view.inputmethod.InputConnection,
-        expectedBefore: String,
-        replacement: String,
-    ) {
-        ic.beginBatchEdit()
-        try {
-            ic.finishComposingText()
-            if (expectedBefore.isNotEmpty()) {
-                val tail = ic.getTextBeforeCursor(expectedBefore.length, 0)?.toString().orEmpty()
-                if (tail == expectedBefore) {
-                    ic.deleteSurroundingText(expectedBefore.length, 0)
-                } else {
-                    val window = ic.getTextBeforeCursor(expectedBefore.length + 8, 0)?.toString().orEmpty()
-                    val trailingLen = trailingWordLength(window)
-                    if (trailingLen > 0) {
-                        val trailing = window.substring(window.length - trailingLen)
-                        if (trailing.equals(expectedBefore, ignoreCase = true) ||
-                            expectedBefore.startsWith(trailing, ignoreCase = true)
-                        ) {
-                            ic.deleteSurroundingText(trailingLen, 0)
-                        }
-                    }
-                }
-            }
-            ic.commitText(replacement, 1)
-        } finally {
-            ic.endBatchEdit()
-        }
-    }
-
-    private fun trailingWordLength(beforeCursor: String): Int {
-        if (beforeCursor.isEmpty()) return 0
-        var i = beforeCursor.length - 1
-        while (i >= 0) {
-            val ch = beforeCursor[i]
-            if (ch.isLetterOrDigit() || ch == '\'' || ch == '\u2019' || ch == '-') {
-                i--
-            } else {
-                break
-            }
-        }
-        return beforeCursor.length - (i + 1)
+        showSuggestions(next, ic.cursorWindow()?.target(""))
     }
 
     override fun onNextIme() {
         switchToNextInputMethod(false)
     }
 
-    private fun updateLiveSuggestions() {
-        val kv = keyboardView ?: return
+    private fun updateLiveSuggestions(window: CursorWindow?) {
         val raw = composing.toString()
-        if (!autocorrectEnabled || raw.isEmpty()) {
-            kv.setSuggestions(emptyList(), highlightCenter = false)
+        composingTarget = window?.target(raw)
+        if (!autocorrectEnabled || window == null || raw.isEmpty() || !window.standalone(raw)) {
+            clearSuggestions()
             return
         }
-        val ctx = getContextBeforeCursor().removeSuffix(raw)
+        val ctx = window.before.dropLast(raw.length)
         val suggs = engine.suggestWhileTyping(currentDisplayId, raw, composingTouches, ctx)
         // iOS-style bar: [ "raw" | best_candidate | alt_candidate ]
         val bar = ArrayList<String>(3)
@@ -1553,10 +1560,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             bar.add("\"$raw\"")
             bar.add(top)
             suggs.drop(1).firstOrNull { it != raw && it != top }?.let { bar.add(it) }
-            kv.setSuggestions(bar, highlightCenter = true)
+            showSuggestions(bar, composingTarget, highlight = true)
         } else {
             suggs.take(3).forEach { bar.add(it) }
-            kv.setSuggestions(bar, highlightCenter = false)
+            showSuggestions(bar, composingTarget)
         }
     }
 
