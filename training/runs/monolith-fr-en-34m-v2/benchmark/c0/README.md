@@ -47,6 +47,7 @@ With Python 3.9+, one authorized Razr selected and Monolith already visible in a
 ## Outstanding gates
 
 The [unfolded supplement](unfolded/) covers display 0 visible idle memory, warm keyboard appearance, a stricter private inventory and a second isolated JNI run. The temporary blank editor was removed. The installed keyboard remained unchanged.
+See [warm keyboard reopening](reopen/) for the separate synthetic editor visibility test.
 
 The original privileged inventory script preserved in `razr/` could mask errors in pipelines. Treat the observed zero counts as inconclusive on their own. The retained APK and the unconditional failure path in its native loader establish the disabled backend independently.
 

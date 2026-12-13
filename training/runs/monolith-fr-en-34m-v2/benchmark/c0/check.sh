@@ -10,6 +10,7 @@ python3 -B -m unittest -v test_verify test_inventory test_paired test_ci
 (cd physical && python3 -B -m unittest -v test_validate)
 (cd rehearsal && python3 -B -m unittest -v test_rehearsal && python3 -B rehearsal.py)
 sh unfolded/check.sh
+(cd reopen && sha256sum -c SHA256SUMS && python3 -B -m unittest -v test_reopen)
 cd razr
 sha256sum -c SHA256SUMS
 python3 -B -m unittest -v test_receipt
