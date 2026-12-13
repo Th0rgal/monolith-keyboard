@@ -1,0 +1,8 @@
+[BENCH] Average commit decision latency (lexicon-only): 0.423642 ms
+[FAIL] Keep accented capitals, exact spelling and single letters
+[FAIL] Keep accented capitals, exact spelling and single letters
+[FAIL] Keep accented capitals, exact spelling and single letters
+[FAIL] Keep accented capitals, exact spelling and single letters
+[FAIL] Preserve initial capital in live suggestions and corrections
+[FAIL] Preserve initial capital in live suggestions and corrections
+6 FAILED, 80 PASSED

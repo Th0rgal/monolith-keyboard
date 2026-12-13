@@ -426,6 +426,20 @@ int main(int argc, char** argv) {
         check(avg_ms < (has_lm ? 60.0 : 15.0), "Latency within real-time budget");
     }
 
+    for (const std::string raw : {"Été", "E\u0301té", "Être", "ÀÉ", "A\u0300E\u0301", "œ", "É", "E\u0301"}) {
+        const auto decision = eng.decideOnCommit(0, raw, {}, "je vais ");
+        check(!decision.was_autocorrected && decision.raw_text == raw && decision.commit_text == raw,
+              "Keep accented capitals, exact spelling and single letters");
+    }
+    for (const auto& probe : std::vector<std::pair<std::string, std::string>>{
+             {"Écrirw", "Écrire"}, {"E\u0301crirw", "Écrire"}, {"Œuvrw", "Œuvre"}}) {
+        const auto decision = eng.decideOnCommit(0, probe.first, {}, "");
+        const auto live = eng.suggestWhileTyping(0, probe.first, {}, "");
+        check(decision.was_autocorrected && decision.raw_text == probe.first &&
+              decision.commit_text == probe.second && !live.empty() && live.front() == probe.second,
+              "Preserve initial capital in live suggestions and corrections");
+    }
+
     if (g_failed) {
         std::cerr << g_failed << " FAILED, " << g_passed << " PASSED\n";
         return 1;

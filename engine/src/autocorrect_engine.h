@@ -130,8 +130,6 @@ private:
     const SpatialModel& spatialFor(int display_id) const { return display_id == 1 ? spatial_d1_ : spatial_d0_; }
 
     void updateLanguageAffinity(const std::string& context_before);
-    static bool shouldNeverAutocorrect(const std::string& raw_typed);
-    static std::string matchCasing(const std::string& raw_typed, const std::string& candidate);
 };
 
 }  // namespace monolith
