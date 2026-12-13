@@ -8,7 +8,7 @@ import validate as v
 
 def fixture():
     def timing():
-        return dict(count=3, p50_ns=10, p95_ns=20, p99_ns=30)
+        return dict(count=3, p50_ns=10, p95_ns=100, p99_ns=108)
 
     def display(number):
         return dict(display=number, cold_load=timing(), cold_commit=timing(),
@@ -56,9 +56,10 @@ class PhysicalTests(unittest.TestCase):
         for path, replacement in [
             ('scope', 'isolated-jni'), ('apk_sha256', '0'*64), ('synthetic_cases_sha256', ''),
             ('folded.display', 0), ('unfolded.display', False), ('folded.peak_rss_kib', 0),
-            ('folded.cold_load.count', 2), ('folded.cold_commit.p95_ns', 31),
+            ('folded.cold_load.count', 2), ('folded.cold_commit.p95_ns', 109),
             ('folded.next.count', 0), ('folded.next.p50_ns', float('nan')),
             ('folded.warm_commit.p99_ns', 1.5), ('folded.thermal.samples', 1),
+            ('folded.thermal.samples', 2), ('folded.warm_commit.p99_ns', 500000001),
             ('folded.thermal.peak', 0), ('folded.thermal.end', 7),
             ('folded.energy.matched_idle', 1), ('folded.energy.idle_ms', 499),
             ('folded.energy.commits', 2), ('folded.energy.active_uj', -1),

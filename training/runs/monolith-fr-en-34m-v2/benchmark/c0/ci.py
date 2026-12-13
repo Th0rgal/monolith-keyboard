@@ -2,13 +2,13 @@
 import argparse
 import hashlib
 import json
-import zipfile
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[5]
 C0 = Path(__file__).resolve().parent.relative_to(ROOT)
@@ -36,7 +36,11 @@ def check_apk(apk, directory):
 
 
 def jvm(source):
-    args = ['./gradlew', '--offline', '--no-daemon', '--max-workers=2']
+    # The wrapper may fetch a distribution before Gradle sees --offline.
+    gradle = os.environ.get('GRADLE', 'gradle')
+    version = subprocess.check_output([gradle, '--offline', '--version'], text=True)
+    require('Gradle 8.11.1' in version.splitlines(), 'expected an installed Gradle 8.11.1')
+    args = [gradle, '--offline', '--no-daemon', '--max-workers=2', '-Pandroid.builder.sdkDownload=false']
     if os.environ.get('AAPT2'):
         args.append('-Pandroid.aapt2FromMavenOverride=' + str(Path(os.environ['AAPT2']).resolve()))
     android = source / 'android'

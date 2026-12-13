@@ -54,9 +54,10 @@ def display(obj, path):
     prefix = path + '.thermal'
     fields(t, ('duration_ms', 'samples', 'start', 'peak', 'end'), prefix)
     duration = integer(t, 'duration_ms', prefix)
-    integer(t, 'samples', prefix, 2)
+    samples = integer(t, 'samples', prefix, 2)
     start, peak, end = (integer(t, k, prefix, 0) for k in ('start', 'peak', 'end'))
-    require(max(start, end) <= peak <= 6, prefix)
+    require(max(start, end) <= peak <= 6 and (samples > 2 or max(start, end) == peak), prefix)
+    require(obj['warm_commit']['p99_ns'] <= duration * 1_000_000, path + '.warm_commit')
 
     e = obj['energy']
     prefix = path + '.energy'

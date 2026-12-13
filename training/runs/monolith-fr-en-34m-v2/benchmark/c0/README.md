@@ -19,9 +19,11 @@ For the complete local replay, append all these options to the Python command.
 
 - `--v1 /path/to/lm-v1 --v2 /path/to/monolith-fr-en-34m-v2` requires the [eight materialized files](weights/). The original scan verified 33,563,136 finite FP16 values. Only 462 vocabulary entries have the same ID in both tokenizers.
 - `--apk /path/to/original.apk` verifies the retained 0.2.15 APK and packaged components against the frozen physical receipt. Keep the APK outside this repository.
-- `--jvm` runs the seven unmodified Android host tests. Preload Gradle 8.11.1 and its dependencies. Use JDK 17, Android SDK 35 and optionally set `AAPT2` to an absolute path to a compatible executable. On this AArch64 Linux host, SDK build-tools 36.0.0 AAPT2 ran under qemu-x86_64. The Android Gradle plugin used compile SDK 35.
+- `--jvm` runs the seven unmodified Android host tests. Set `GRADLE` to an installed Gradle 8.11.1 executable or put it on PATH. Preload all dependencies. The check never runs the wrapper bootstrap. Use JDK 17, Android SDK 35 and optionally set `AAPT2` to an absolute path to a compatible executable. On this AArch64 Linux host, SDK build-tools 36.0.0 AAPT2 ran under qemu-x86_64. The Android Gradle plugin used compile SDK 35.
 
 The [rollback rehearsal](rehearsal/) uses temporary storage. The [physical validator](physical/) has synthetic tests only. A passing local pipeline is neither a hosted CI result nor evidence of end-to-end phone performance. Keep the draft open until all roadmap gates have independent receipts.
+
+The [paired comparison](paired.md) lists all frozen commit misses. V1 and V2 Q8 produced the same 300 committed strings, yet 158 suggestion lists differed. The V2 top-three increase hides three regressions and six gains on the 60 unique fixtures.
 
 ## Historical Spark replay
 
@@ -43,6 +45,8 @@ Lexicon-only 53/53. All five GGUFs loaded, **all five native suites exited 1**. 
 With Python 3.9+, one authorized Razr selected and Monolith already visible in a blank non-sensitive field, run `python3 tools/razr_inventory.py` from the checkout root. The script does not install, switch IMEs, collect text or request root. It hashes installed APKs and attempts to match the private GGUF path and inode against the running process using Android's `run-as`. Only a count of matching mappings leaves the phone, not the memory map. Release builds may prohibit this. Null fields and `unverified` are missing evidence, not proof of lexicon-only operation. A mapping is not proof that the engine actually used the weights. RSS is an instantaneous process sample, not peak memory. Do not send raw ADB logs.
 
 ## Outstanding gates
+
+The original privileged inventory script preserved in `razr/` could mask errors in pipelines. Treat the observed zero counts as inconclusive on their own. The retained APK and the unconditional failure path in its native loader establish the disabled backend independently.
 
 The authorized Razr 60 Ultra runs 0.2.15 with the matching packaged lexicon and a disabled neural loader. See the [physical receipt](razr/README.md) for the distinction between the live IME and the isolated JNI measurements. Missing gates include both-display end-to-end cold and warm timing, peak memory, energy per commit, sustained thermals and failure handling. Do not collect private typing logs. Keep the candidate off the phone.
 

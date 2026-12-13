@@ -4,7 +4,8 @@ set -eu
 cd "$(dirname "$0")"
 sha256sum -c SHA256SUMS
 python3 -B verify.py
-python3 -B -m unittest -v test_verify test_inventory
+python3 -B paired.py | diff -u paired.md -
+python3 -B -m unittest -v test_verify test_inventory test_paired test_ci
 (cd weights && python3 -B -m unittest -v test_audit)
 (cd physical && python3 -B -m unittest -v test_validate)
 (cd rehearsal && python3 -B -m unittest -v test_rehearsal && python3 -B rehearsal.py)
