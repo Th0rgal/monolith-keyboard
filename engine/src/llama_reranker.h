@@ -33,6 +33,7 @@ public:
         int top_k = 3);
 
 private:
+    void unloadLocked();
     struct Impl;
     Impl* impl_ = nullptr;
 };

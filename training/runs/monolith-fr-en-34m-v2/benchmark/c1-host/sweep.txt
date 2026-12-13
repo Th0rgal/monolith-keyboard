@@ -1,0 +1,9 @@
+{"block": 0, "threads": 1, "count": 300, "p50_p95_p99_ms": [11.551, 17.946, 21.013], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 0, "threads": 2, "count": 300, "p50_p95_p99_ms": [7.152, 10.487, 12.018], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 0, "threads": 4, "count": 300, "p50_p95_p99_ms": [4.787, 6.842, 7.596], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 1, "threads": 2, "count": 300, "p50_p95_p99_ms": [7.185, 10.574, 12.061], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 1, "threads": 4, "count": 300, "p50_p95_p99_ms": [4.716, 6.855, 47.577], "over22": 7, "fixed": 134, "kept": 145}
+{"block": 1, "threads": 1, "count": 300, "p50_p95_p99_ms": [11.539, 17.874, 20.986], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 2, "threads": 4, "count": 300, "p50_p95_p99_ms": [4.702, 6.724, 7.575], "over22": 2, "fixed": 135, "kept": 145}
+{"block": 2, "threads": 1, "count": 300, "p50_p95_p99_ms": [11.556, 17.941, 20.944], "over22": 0, "fixed": 135, "kept": 145}
+{"block": 2, "threads": 2, "count": 300, "p50_p95_p99_ms": [7.14, 10.477, 12.06], "over22": 0, "fixed": 135, "kept": 145}

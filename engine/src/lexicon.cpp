@@ -1,4 +1,5 @@
 #include "lexicon.h"
+#include "normalization.h"
 
 #include <algorithm>
 #include <cmath>
@@ -191,7 +192,8 @@ std::pair<int, float> scoreSpatialAlignment(
 
 }  // namespace
 
-std::string Lexicon::toLowerUtf8(const std::string& utf8_word) {
+std::string Lexicon::toLowerUtf8(const std::string& input) {
+    const auto utf8_word = normalizeNfc(input);
     std::string out;
     out.reserve(utf8_word.size());
     size_t pos = 0;
@@ -202,7 +204,8 @@ std::string Lexicon::toLowerUtf8(const std::string& utf8_word) {
     return out;
 }
 
-std::string Lexicon::foldAscii(const std::string& utf8_word) {
+std::string Lexicon::foldAscii(const std::string& input) {
+    const auto utf8_word = normalizeNfc(input);
     std::string out;
     out.reserve(utf8_word.size());
     size_t pos = 0;
@@ -402,7 +405,7 @@ std::vector<Candidate> Lexicon::generateCandidates(
     std::vector<Candidate> results;
     std::string folded = foldAscii(raw_typed);
     std::string raw_lower = toLowerUtf8(raw_typed);
-    if (folded.empty() || folded.size() > 30) return results;
+    if (folded.empty() || folded.size() > 30 || max_candidates <= 0) return results;
 
     const int n = static_cast<int>(folded.size());
     const int max_ed = (n <= 3) ? 1 : 2;
@@ -504,6 +507,14 @@ std::vector<Candidate> Lexicon::generateCandidates(
             dedup.push_back(std::move(c));
             if (static_cast<int>(dedup.size()) >= max_candidates) break;
         }
+    }
+    if (!dedup.empty() && std::none_of(dedup.begin(), dedup.end(), [](const Candidate& candidate) {
+            return candidate.is_exact_raw;
+        })) {
+        auto raw = std::find_if(results.begin(), results.end(), [](const Candidate& candidate) {
+            return candidate.is_exact_raw;
+        });
+        if (raw != results.end()) dedup.back() = *raw;
     }
     return dedup;
 }

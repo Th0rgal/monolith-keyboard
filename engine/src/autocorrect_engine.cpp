@@ -1,4 +1,5 @@
 #include "autocorrect_engine.h"
+#include "normalization.h"
 
 #include <algorithm>
 #include <cctype>
@@ -60,7 +61,7 @@ void AutocorrectEngine::addPersonalWord(const std::string& word) {
 }
 
 bool AutocorrectEngine::shouldNeverAutocorrect(const std::string& raw) {
-    if (raw.size() <= 1) return true;
+    if (raw.size() <= 1 || raw.find_first_of("<>") != std::string::npos) return true;
     int upper_count = 0;
     int alpha_count = 0;
     for (unsigned char c : raw) {
@@ -246,6 +247,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
+    uint8_t raw_flags = 0;
+    float raw_unigram = -15.0f;
+    const bool raw_is_exact = lexicon_.isExactWord(raw_typed, &raw_flags, &raw_unigram);
+    if (raw_is_exact && (raw_flags & kLangPersonal)) {
+        dec.suggestions.push_back(raw_typed);
+        return dec;
+    }
+
     // Helper to extract the last word before cursor (lowercased, trailing punctuation stripped)
     auto lastContextWord = [&]() -> std::string {
         int i = static_cast<int>(context_before.size()) - 1;
@@ -372,8 +381,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 if (touches.size() == raw_typed.size()) {
                     stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
                 }
-                // Bias context toward French since an explicit French elision prefix was typed
-                CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + " de ");
+                CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + orig_pfx);
                 dec.commit_text = orig_pfx + sub.commit_text;
                 dec.was_autocorrected = sub.was_autocorrected;
                 dec.is_accent_only = sub.is_accent_only;
@@ -393,17 +401,19 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    uint8_t raw_flags = 0;
-    float raw_unigram = -15.0f;
-    const bool raw_is_exact = lexicon_.isExactWord(raw_typed, &raw_flags, &raw_unigram);
-
-    // Optional on-device bilingual Transformer reranking
-    if (reranker_.isLoaded()) {
+    const bool has_raw = std::any_of(cands.begin(), cands.end(), [](const Candidate& candidate) {
+        return candidate.is_exact_raw;
+    });
+    if (raw_is_exact && !has_raw) return dec;
+    bool scored = false;
+    if (reranker_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
+        Lexicon::foldAscii(raw_typed).size() > 2) {
         std::vector<std::string> cand_words;
         cand_words.reserve(cands.size());
         for (const auto& c : cands) cand_words.push_back(matchCasing(raw_typed, c.word));
         auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms);
         if (lm_scores.size() == cands.size()) {
+            scored = true;
             for (size_t i = 0; i < cands.size(); ++i) {
                 cands[i].lm_logp = lm_scores[i];
                 cands[i].total_score =
@@ -455,7 +465,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
 
     const Candidate& best = cands[best_idx];
     std::string best_cased = matchCasing(raw_typed, best.word);
-    if (Lexicon::toLowerUtf8(best_cased) == raw_lower && best_cased == raw_typed) {
+    if (normalizeNfc(best_cased) == normalizeNfc(raw_typed)) {
         dec.commit_text = raw_typed;
         dec.was_autocorrected = false;
         dec.confidence = 1.0f;
@@ -478,7 +488,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 (best.word.find("\xC3\x87") != std::string::npos) ||  // Ç
                 (best.word.find("\xC3\xA0") != std::string::npos) ||  // à
                 (best.word.find("\xC3\x80") != std::string::npos);    // À
-            if (reranker_.isLoaded() && margin >= 1.2f) {
+            if (scored && margin >= 1.2f) {
                 allow_replace = true;
             } else if (raw_lower == "ca" && best.word == "ça" && fr_affinity_ >= -0.15f) {
                 allow_replace = true;
@@ -526,7 +536,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             if (c.is_exact_raw) { raw_score = c.total_score; break; }
         }
         float gap = best.total_score - raw_score;
-        if (reranker_.isLoaded()) {
+        if (scored) {
             if (best.edit_distance == 1 && gap >= cfg_.valid_word_min_lm_gap && best.spatial_logp > -3.2f) {
                 dec.commit_text = best_cased;
                 dec.was_autocorrected = true;

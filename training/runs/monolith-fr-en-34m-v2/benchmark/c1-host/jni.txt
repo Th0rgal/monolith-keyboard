@@ -1,0 +1,10 @@
+monolith-bilingual-fr-en-q4_k_m.gguf
+JNI smoke passed
+monolith-bilingual-fr-en-q8_0.gguf
+JNI smoke passed
+monolith-fr-en-34m-v2-f16.gguf
+JNI smoke passed
+monolith-fr-en-34m-v2-q4_k_m.gguf
+JNI smoke passed
+monolith-fr-en-34m-v2-q8_0.gguf
+JNI smoke passed

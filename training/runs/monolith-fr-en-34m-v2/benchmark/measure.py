@@ -11,6 +11,7 @@ from tokenizers import Tokenizer
 cases = Path('cases.txt').read_text().splitlines()
 details = json.loads(Path('../run/eval_summary.json').read_text())['final_eval']['details']
 tokenizer = Tokenizer.from_file('../run/hf_final/tokenizer.json')
+tokenizer.encode_special_tokens = True
 probes = {'', '  ', 'Été !', "don't", 'l’été', '123.45', '👍🏽😊', '中文', 'a\tb', 'wait   now', 'foo@example.org'}
 for case in cases:
     group, context, raw, target = case.split('|')
@@ -46,6 +47,8 @@ for label, path in models.items():
         for category in ['ordinary','NFD','special']:
             matches = [expected == actual for kind,text,expected,actual in rows if kind == category]
             print(category, sum(matches),len(matches))
+            if not matches or not all(matches):
+                raise ValueError(f'{label}: tokenizer mismatch for {category}')
     if label != 'lex':
         prompts = [item['ctx']+'|'+'|'.join(word for word, score in item['scores']) for item in details]
         scores = run('scores',prompts)

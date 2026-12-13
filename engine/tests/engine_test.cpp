@@ -1,19 +1,23 @@
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "autocorrect_engine.h"
+#include "normalization.h"
 
 using namespace monolith;
 
 static int g_passed = 0;
+static int g_failed = 0;
 
 static void check(bool cond, const std::string& msg) {
     if (!cond) {
         std::cerr << "[FAIL] " << msg << "\n";
-        std::exit(1);
+        ++g_failed;
+        return;
     }
     ++g_passed;
     std::cout << "[PASS] " << msg << "\n";
@@ -25,11 +29,13 @@ int main(int argc, char** argv) {
 
     AutocorrectEngine eng;
     check(eng.loadLexicon(lex_path), "Load binary bilingual FR+EN+Tech lexicon");
+    if (g_failed) return 1;
 
     bool has_lm = false;
     if (!gguf_path.empty()) {
         has_lm = eng.loadLanguageModel(gguf_path, 4);
         check(has_lm, "Load GGUF bilingual Transformer model: " + gguf_path);
+        if (!has_lm) return 1;
     }
 
     // 1. Subtle French accent & apostrophe restoration on QWERTY (including capitalized!)
@@ -282,6 +288,69 @@ int main(int argc, char** argv) {
               "GGUF contextual EN correction: bettre -> " + ctx_en.commit_text);
     }
 
+    {
+        const std::string decomposed = "cafe\u0301";
+        check(normalizeNfc(decomposed) == "café" && normalizeNfc("👍🏽") == "👍🏽" &&
+              normalizeNfc("\u0344") == "\u0308\u0301", "NFC composition, supplementary and expansion");
+        check(Lexicon::toLowerUtf8("CAFE\u0301") == "café", "Canonical lexical lookup");
+        for (const std::string& literal : std::vector<std::string>{decomposed, "<s>", "</s>", "<pad>", "<unk>"}) {
+            const auto decision = eng.decideOnCommit(0, literal, {}, "je veux un ");
+            check(!decision.was_autocorrected && decision.commit_text == literal && decision.raw_text == literal,
+                  "Preserve literal and undo bytes");
+        }
+        Lexicon tiny;
+        tiny.addPersonalWord("café", -1.0f);
+        tiny.addPersonalWord("cafe", -20.0f);
+        const auto retained = tiny.generateCandidates("cafe", {}, SpatialModel{}, 1.0f, 1);
+        check(retained.size() == 1 && retained.front().is_exact_raw && retained.front().word == "cafe",
+              "Keep low-frequency raw even in a single slot");
+        eng.addPersonalWord("ca");
+        check(eng.decideOnCommit(0, "ca", {}, "oui ").commit_text == "ca", "Personal word beats accent rule");
+    }
+    if (has_lm) {
+        LlamaReranker scorer;
+        check(scorer.loadModel(gguf_path), "Load isolated scorer");
+        const std::string context = "je préfère ";
+        const std::vector<std::string> words = {"l'autocorrection", "clavier", "télémétrie"};
+        const auto reference = scorer.scoreCandidates(context, words, 2000);
+        check(reference.size() == words.size(), "Full multi-token batch");
+        check(scorer.scoreCandidates(context, words, 0).empty() &&
+              scorer.scoreCandidates(context, {"ok", ""}, 2000).empty() &&
+              scorer.scoreCandidates(context, {"ok", std::string(4096, 'z')}, 2000).empty() &&
+              scorer.scoreCandidates(context, std::vector<std::string>(13, "ok"), 2000).empty(),
+              "Reject entire batch for unavailable budget or invalid branch");
+        scorer.predictNextWords(context + "un autre ", 3);
+        const std::vector<std::string> reversed(words.rbegin(), words.rend());
+        const auto reordered = scorer.scoreCandidates("je pre\u0301fe\u0300re ", reversed, 2000);
+        bool comparable = reference.size() == words.size() && reordered.size() == words.size();
+        for (size_t index = 0; comparable && index < words.size(); ++index) {
+            const auto single = scorer.scoreCandidates(context, {words[index]}, 2000);
+            comparable = single.size() == 1 && std::abs(single.front() - reference[index]) < 0.01f &&
+                         std::abs(reordered[words.size() - index - 1] - reference[index]) < 0.01f;
+        }
+        check(comparable, "NFC, reversed order, singleton and prediction cache parity within 0.01 nat");
+        check(!scorer.loadModel(lex_path) && !scorer.isLoaded() && scorer.scoreCandidates(context, words).empty(),
+              "Invalid replacement disables old model");
+        check(scorer.loadModel(gguf_path) && scorer.scoreCandidates(context, words, 2000).size() == words.size(),
+              "Reload after failed swap");
+        AutocorrectEngine fallback;
+        AutocorrectEngine control;
+        check(fallback.loadLexicon(lex_path) && control.loadLexicon(lex_path) && fallback.loadLanguageModel(gguf_path),
+              "Initialize paired fallback engines");
+        auto config = fallback.config();
+        config.lm_budget_ms = 0;
+        fallback.setConfig(config);
+        for (const auto& probe : std::vector<std::pair<std::string, std::string>>{
+                 {"the water is ", "clod"}, {"je viens de lire ton ", "emial"}, {"je suis ", "Dams"},
+                 {"tu vas ", "a"}, {"je ", "n'hesite"}}) {
+            const auto actual = fallback.decideOnCommit(0, probe.second, {}, probe.first);
+            const auto expected = control.decideOnCommit(0, probe.second, {}, probe.first);
+            check(actual.commit_text == expected.commit_text && actual.suggestions == expected.suggestions &&
+                  actual.was_autocorrected == expected.was_autocorrected && actual.confidence == expected.confidence,
+                  "Zero-budget decision matches unloaded engine: " + probe.second);
+        }
+    }
+
     // 10. Latency benchmark
     {
         const std::vector<std::pair<std::string, std::string>> bench = {
@@ -308,6 +377,10 @@ int main(int argc, char** argv) {
         check(avg_ms < (has_lm ? 60.0 : 15.0), "Latency within real-time budget");
     }
 
+    if (g_failed) {
+        std::cerr << g_failed << " FAILED, " << g_passed << " PASSED\n";
+        return 1;
+    }
     std::cout << "ALL " << g_passed << " ENGINE TESTS PASSED!\n";
     return 0;
 }
