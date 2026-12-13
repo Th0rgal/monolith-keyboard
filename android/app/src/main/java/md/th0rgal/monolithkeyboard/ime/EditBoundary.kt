@@ -55,7 +55,7 @@ internal class CursorWindow private constructor(val before: String, val after: S
             return CursorWindow(text.substring(0, start), text.substring(start), offset + start)
         }
 
-        private val wordTypes = setOf(Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
+        private val wordTypes = setOf(Character.SURROGATE.toInt(), Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
             Character.ENCLOSING_MARK.toInt(), Character.CONNECTOR_PUNCTUATION.toInt())
 
         private fun wordPart(code: Int): Boolean = Character.isLetterOrDigit(code) || Character.getType(code) in wordTypes ||
@@ -73,11 +73,14 @@ internal interface SuffixEditor {
 internal fun SuffixEditor.replace(target: EditTarget, text: String): Boolean {
     if (target.suffix.isEmpty() || !target.matches(snapshot())) return false
     if (!region(target.start, target.end)) return false
-    if (!commit(text)) {
-        finish()
-        return false
+    var submitted = false
+    try {
+        if (!target.matches(snapshot())) return false
+        submitted = commit(text)
+        return submitted
+    } finally {
+        if (!submitted) finish()
     }
-    return true
 }
 
 internal fun previousCodePointStart(text: CharSequence): Int =

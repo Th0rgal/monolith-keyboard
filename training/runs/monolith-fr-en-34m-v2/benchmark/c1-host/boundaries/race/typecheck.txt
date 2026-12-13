@@ -1,0 +1,4 @@
+Kotlin type-check: exit 0
+SparkSyncWorker.kt:140:21: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+SparkSyncWorker.kt:158:21: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.
+SparkSyncWorker.kt:178:21: warning: 'constructor(p0: String!): URL' is deprecated. Deprecated in Java.

@@ -10,13 +10,20 @@ class EditBoundaryTest {
     private class Buffer(var text: String, var cursor: Int = text.length) : SuffixEditor {
         var failRegion = false
         var failCommit = false
+        var afterRegion: Buffer.() -> Unit = {}
+        var readable = true
+        var snapshotFailure: RuntimeException? = null
         var calls = 0
         var active: IntRange? = null
-        override fun snapshot() = CursorWindow.read(text, cursor, cursor, 0)
+        override fun snapshot(): CursorWindow? {
+            snapshotFailure?.let { throw it }
+            return if (readable) CursorWindow.read(text, cursor, cursor, 0) else null
+        }
         override fun region(start: Int, end: Int): Boolean {
             calls++
             if (failRegion) return false
             active = start until end
+            afterRegion()
             return true
         }
         override fun commit(text: String): Boolean {
@@ -94,6 +101,38 @@ class EditBoundaryTest {
         }
     }
 
+    @Test fun changesAfterRegionCancelBeforeWriting() {
+        val changes = listOf<Buffer.() -> Unit>(
+            { cursor = 0 },
+            { text = "ici autre!" },
+            { text = "ici café?" },
+            { text = "ici cafe\u0301!"; cursor++ },
+            { readable = false }
+        )
+        for (change in changes) {
+            val buffer = Buffer("ici café!", 8)
+            val target = requireNotNull(buffer.snapshot()?.target("café"))
+            buffer.afterRegion = change
+            val expected = Buffer(buffer.text, buffer.cursor).apply(change)
+            assertFalse(buffer.replace(target, "coffee"))
+            assertEquals(expected.text, buffer.text)
+            assertEquals(expected.cursor, buffer.cursor)
+            assertEquals(1, buffer.calls)
+            assertNull(buffer.active)
+        }
+    }
+
+    @Test fun failedSecondReadReleasesRegionWithoutSwallowingException() {
+        val buffer = Buffer("word")
+        val target = requireNotNull(buffer.snapshot()?.target("word"))
+        val failure = IllegalStateException("synthetic failure")
+        buffer.afterRegion = { snapshotFailure = failure }
+        assertSame(failure, assertThrows(IllegalStateException::class.java) { buffer.replace(target, "new") })
+        assertNull(buffer.active)
+        assertEquals(1, buffer.calls)
+        assertEquals("word", buffer.text)
+    }
+
     @Test fun completionCannotConsumeAnUnrelatedWord() {
         val buffer = Buffer("new ")
         assertFalse(buffer.replace(requireNotNull(window("new ").target("")), "old "))
@@ -112,6 +151,9 @@ class EditBoundaryTest {
     }
 
     @Test fun wordBoundariesUseBothSidesAndCodePoints() {
+        assertFalse(window("\uDC00mot", offset = 1).standalone("mot"))
+        assertFalse(window("mot", "\uD801").standalone("mot"))
+        assertTrue(window("\uDC00 mot", " \uD801", 1).standalone("mot"))
         for (part in listOf("x", "7", "\u0301", "_", "’", "'", "-", "\uD801\uDC00")) {
             assertFalse(window(part + "mot").standalone("mot"))
             assertFalse(window("mot", part).standalone("mot"))
@@ -175,6 +217,7 @@ class EditBoundaryTest {
         assertFalse(target.matches(window("ici mot ")))
         assertFalse(target.matches(window("mot ", "avant")))
         assertNull(window("mot ", "avant").spaceAfterWord())
+        assertNull(window("mot ", "\uD801").spaceAfterWord())
         assertNull(window("mot  ").spaceAfterWord())
         assertNull(window("! ").spaceAfterWord())
         assertNotNull(window("\uD801\uDC00 ").spaceAfterWord())
