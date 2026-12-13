@@ -2,9 +2,13 @@
 
 2026-12-13, Spark aarch64 CPU only. Owner: Monolith checkpoint C0. Base `b9490dddd382618a31e178bb8b5284f249c9be31`, Android source tree `f05bb0cb17aa4c34f861c54573f96a5c6ee4767c`, engine tree `a7c7a2808034dcdbc6f1ef5fd21f8a58c96ad2f4`. These are **not installed APK or loaded model identities**.
 
-## Replay
+## Verify existing evidence
 
-From the parent benchmark directory, run `BENCH_CPUS=5-8 nice -n 10 bash reproduce.sh` on Spark. One build; GCC 13.3.0, CMake 3.28.3, Python 3.12.3, pinned requirements and llama.cpp b7406 in `build.sh`. In the resulting `conversion` directory run `sha256sum -c "$BENCH/engine.sha256" -c "$BENCH/inputs.sha256" -c "$BENCH/../gguf/gguf.sha256"` with BENCH set to the absolute source benchmark directory. All checks passed, including byte-identical v2 exports. `lm-v1` hashes:
+Run `sh check.sh` here with Python 3.10+ and GNU coreutils. It performs offline checks on the Spark and [Razr](razr/) receipts, validates the six seed-907 sweeps per mode and engine, and tests rejection of changed data. LFS pointer validation checks only the recorded identity where the payload is absent. A successful integrity check preserves known failures. It does not certify a deployable model.
+
+## Historical Spark replay
+
+The original invocation from the parent benchmark directory on Spark was `BENCH_CPUS=5-8 nice -n 10 bash reproduce.sh`. This is a historical control. The new inference target is lean-infer. One build; GCC 13.3.0, CMake 3.28.3, Python 3.12.3, pinned requirements and llama.cpp b7406 in `build.sh`. In the resulting `conversion` directory run `sha256sum -c "$BENCH/engine.sha256" -c "$BENCH/inputs.sha256" -c "$BENCH/../gguf/gguf.sha256"` with BENCH set to the absolute source benchmark directory. All checks passed, including byte-identical v2 exports. `lm-v1` hashes:
 
 ```
 2204d6871e95baf9f8137530a3d6fdb364e65625bef22ef8697a88b503a5f495  monolith-bilingual-fr-en-q8_0.gguf
@@ -23,4 +27,6 @@ With Python 3.9+, one authorized Razr selected and Monolith already visible in a
 
 ## Outstanding gates
 
-No authorized Razr connection. Still need actual installed APK and loaded model identity, cold/warm timing, memory, energy and fallback measurements on both displays using synthetic input. Do not infer runtime state from asset presence or request private typing logs. No quorum, merge or deployment yet. Target after acceptance: isolated Spark evaluation only. Preserve the previous bundle, verify hashes before activation; rollback by restoring the prior verified selection (or removing only the new selection on first install), then verify the restored state. No phone change for C0.
+The authorized Razr 60 Ultra runs 0.2.15 with the matching packaged lexicon and a disabled neural loader. See the [physical receipt](razr/README.md) for the distinction between the live IME and the isolated JNI measurements. Missing gates include both-display end-to-end cold and warm timing, peak memory, energy per commit, sustained thermals and failure handling. Do not collect private typing logs. Keep the candidate off the phone.
+
+Quorum, green CI, merge and deployment remain open. After acceptance, target only the isolated Spark evaluation environment. Preserve the previous bundle, verify hashes before activation and restore its verified selection on rollback. On first installation remove only the new selection. Verify the restored state. The [scratch rehearsal on PR #2](https://github.com/Th0rgal/monolith-keyboard/pull/2#issuecomment-7671610220) is not a live receipt.

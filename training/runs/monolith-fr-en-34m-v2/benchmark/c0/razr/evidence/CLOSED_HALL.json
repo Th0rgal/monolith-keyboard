@@ -1,0 +1,17 @@
+{
+  "apk_sha256": [
+    "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+  ],
+  "stored_gguf_sha256": null,
+  "mapping": "unverified",
+  "process_rss_kib": 190536,
+  "utc": "2026-12-13T13:21:39.706653+00:00",
+  "posture": "CLOSED_HALL",
+  "PSS_KiB": 72151,
+  "RSS_KiB": 213936,
+  "default_monolith": true,
+  "ime": [
+    "mCurTokenDisplayId=1",
+    "mInputShown=false"
+  ]
+}

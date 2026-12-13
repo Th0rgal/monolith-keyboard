@@ -1,0 +1,63 @@
+{
+  "components_sha256": {
+    "assets/monolith_lexicon.bin": "8e2d41942c93a19f58bc2d1613bef543fbf31c1349f8104a5f7ddda7f33dc1b3",
+    "lib/arm64-v8a/libc++_shared.so": "4397241b4bd20a8e579bfb41d21107857e12985f6a01ca0c2a5f83380d1270b4",
+    "lib/arm64-v8a/libmonolith_ime.so": "5b11f8e1028a97d1835f56475ccacf0d0cc6044eeafe3cd678d8db35e1f40944"
+  },
+  "end_to_end": null,
+  "installed_apk_sha256": "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787",
+  "isolated_jni_display_argument_1": {
+    "commit": {
+      "calls": 300,
+      "max_ms": 1.188802,
+      "over_22_ms": 0,
+      "p50_ms": 0.4517,
+      "p95_ms": 0.8977,
+      "p99_ms": 1.1688
+    },
+    "disabled_loader_matching_hit_flags": {
+      "corrupt": 60,
+      "missing": 60
+    },
+    "disagreements_vs_spark_lex_measured_only": {
+      "fr|tu veux un|cafe|café": {
+        "jni_hits": 0,
+        "spark_hits": 5
+      },
+      "mix|on fait une|pausse|pause": {
+        "jni_hits": 5,
+        "spark_hits": 0
+      },
+      "mix|on fera ça ce|weekend|weekend": {
+        "jni_hits": 5,
+        "spark_hits": 0
+      }
+    },
+    "fix": [
+      110,
+      150
+    ],
+    "load_ns_once": 31314063,
+    "next": {
+      "calls": 300,
+      "max_ms": 0.002812,
+      "over_22_ms": 0,
+      "p50_ms": 0.0013,
+      "p95_ms": 0.0015,
+      "p99_ms": 0.0025
+    },
+    "next_top3": [
+      0,
+      300
+    ],
+    "preserve": [
+      150,
+      150
+    ],
+    "process_vm_hwm_kib": 134136
+  },
+  "visible_cover_idle_median": {
+    "PSS_KiB": 72593.0,
+    "RSS_KiB": 214952.0
+  }
+}
