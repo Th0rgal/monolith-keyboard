@@ -31,6 +31,48 @@ int main(int argc, char** argv) {
     check(eng.loadLexicon(lex_path), "Load binary bilingual FR+EN+Tech lexicon");
     if (g_failed) return 1;
 
+    {
+        AutocorrectEngine elision;
+        if (!elision.loadLexicon(lex_path)) return 1;
+        SpatialModel spatial;
+        auto samples = [&](const std::string& stem) {
+            std::vector<TouchPoint> result;
+            for (char key : Lexicon::foldAscii(stem)) {
+                const auto& stats = spatial.keyStats(key);
+                result.push_back({stats.cx, stats.cy, key});
+            }
+            result.back().x -= 0.045f;
+            return result;
+        };
+        for (const std::string prefix : {"l'", "l’"}) {
+            const auto touches = samples("avex");
+            const auto bare = elision.decideOnCommit(0, "avex", touches, "je " + prefix);
+            const auto full = elision.decideOnCommit(0, prefix + "avex", touches, "je ");
+            const auto fallback = elision.decideOnCommit(0, "avex", {}, "je " + prefix);
+            check(bare.commit_text != fallback.commit_text && full.commit_text == prefix + bare.commit_text,
+                  "Elision commit uses stem-only taps and preserves punctuation");
+            auto partial = touches;
+            partial.erase(partial.begin());
+            check(elision.decideOnCommit(0, prefix + "avex", partial, "je ").commit_text == prefix + fallback.commit_text,
+                  "Incomplete stem taps use non-spatial fallback");
+            auto mismatched = touches;
+            mismatched.front().key = 'x';
+            check(elision.decideOnCommit(0, prefix + "avex", mismatched, "je ").commit_text == prefix + fallback.commit_text,
+                  "Unrelated stem taps use non-spatial fallback");
+            auto complete = touches;
+            complete.insert(complete.begin(), {{0, 0, 'l'}, {0, 0, '\''}});
+            check(elision.decideOnCommit(0, prefix + "avex", complete, "je ").commit_text == prefix + bare.commit_text,
+                  "Whole-word taps count an apostrophe once, not by UTF-8 bytes");
+            for (const std::string stem : {"écrirw", "e\u0301crirw"}) {
+                const auto points = samples(stem);
+                auto expected = elision.suggestWhileTyping(0, stem, points, "je  de ");
+                for (auto& item : expected) item = prefix + item;
+                check(!expected.empty() && elision.suggestWhileTyping(0, prefix + stem, points, "je ") == expected,
+                      "Elision suggestions preserve canonical stem tap alignment");
+            }
+        }
+    }
+
     bool has_lm = false;
     if (!gguf_path.empty()) {
         has_lm = eng.loadLanguageModel(gguf_path, 4);
@@ -130,6 +172,9 @@ int main(int argc, char** argv) {
               "FR elision accent restore: j'espere -> " + dr4.commit_text);
 
         auto dr5 = eng.decideOnCommit(0, "n'hesite", {}, "non ");
+        const auto curly = eng.decideOnCommit(0, "n’hesite", {}, "non ");
+        check(curly.was_autocorrected && curly.commit_text == "n’hésite" && curly.raw_text == "n’hesite",
+              "French curly elision preserves raw spelling and punctuation");
         check(dr5.was_autocorrected && dr5.commit_text == "n'hésite",
               "FR elision accent restore: n'hesite -> " + dr5.commit_text);
 

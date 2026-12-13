@@ -1,0 +1,10 @@
+monolith-bilingual-fr-en-q4_k_m.gguf
+Kotlin lifecycle passed: tokenizer profile v1
+monolith-bilingual-fr-en-q8_0.gguf
+Kotlin lifecycle passed: tokenizer profile v1
+monolith-fr-en-34m-v2-f16.gguf
+Kotlin lifecycle passed: tokenizer profile v2
+monolith-fr-en-34m-v2-q4_k_m.gguf
+Kotlin lifecycle passed: tokenizer profile v2
+monolith-fr-en-34m-v2-q8_0.gguf
+Kotlin lifecycle passed: tokenizer profile v2

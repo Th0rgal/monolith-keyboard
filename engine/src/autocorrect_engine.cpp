@@ -5,9 +5,43 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <sstream>
 
 namespace monolith {
+
+namespace {
+
+struct Elision {
+    std::string prefix;
+    std::string stem;
+    std::vector<TouchPoint> touches;
+};
+
+std::optional<Elision> splitElision(const Lexicon& lexicon, const std::string& raw,
+                                    const std::vector<TouchPoint>& touches) {
+    const auto position = std::min(raw.find('\''), raw.find("’"));
+    if (position == 0 || position > 6) return std::nullopt;
+    const auto start = position + (raw[position] == '\'' ? 1 : 3);
+    if (start >= raw.size() || lexicon.isExactWord(raw)) return std::nullopt;
+    const auto prefix = Lexicon::toLowerUtf8(raw.substr(0, position));
+    if (prefix != "l" && prefix != "d" && prefix != "n" && prefix != "j" && prefix != "m" &&
+        prefix != "t" && prefix != "s" && prefix != "c" && prefix != "qu" && prefix != "jusqu" &&
+        prefix != "lorsqu" && prefix != "puisqu") return std::nullopt;
+    Elision result{raw.substr(0, start), raw.substr(start), {}};
+    if (touches.empty()) return result;
+    const auto folded = Lexicon::foldAscii(result.stem);
+    if (touches.size() != folded.size() && touches.size() != position + 1 + folded.size()) return result;
+    const auto first = touches.end() - static_cast<ptrdiff_t>(folded.size());
+    if (std::equal(first, touches.end(), folded.begin(), [](const TouchPoint& point, char key) {
+            return point.key == key;
+        })) {
+        result.touches.assign(first, touches.end());
+    }
+    return result;
+}
+
+}
 
 AutocorrectEngine::AutocorrectEngine() = default;
 
@@ -170,32 +204,16 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
         out.push_back(matchCasing(raw_typed, "ça"));
     }
 
-    // French elision prefix handling (l', d', n', j', m', t', s', c', qu', jusqu', lorsqu', puisqu')
-    {
-        auto apos = raw_typed.find('\'');
-        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
-            !lexicon_.isExactWord(raw_typed)) {
-            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
-            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
-                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
-                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
-                std::string orig_pfx = raw_typed.substr(0, apos + 1);
-                std::string stem = raw_typed.substr(apos + 1);
-                std::vector<TouchPoint> stem_touches;
-                if (touches.size() == raw_typed.size()) {
-                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
-                }
-                auto stem_sugs = suggestWhileTyping(display_id, stem, stem_touches, context_before + " de ");
-                for (const auto& s : stem_sugs) {
-                    std::string full = orig_pfx + s;
-                    if (std::find(out.begin(), out.end(), full) == out.end()) {
-                        out.push_back(std::move(full));
-                        if (out.size() >= 3) break;
-                    }
-                }
-                if (!out.empty()) return out;
+    if (auto part = splitElision(lexicon_, raw_typed, touches)) {
+        auto suggestions = suggestWhileTyping(display_id, part->stem, part->touches, context_before + " de ");
+        for (const auto& suggestion : suggestions) {
+            std::string full = part->prefix + suggestion;
+            if (std::find(out.begin(), out.end(), full) == out.end()) {
+                out.push_back(std::move(full));
+                if (out.size() >= 3) break;
             }
         }
+        if (!out.empty()) return out;
     }
 
     const auto& sp = spatialFor(display_id);
@@ -367,33 +385,17 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    // French elision prefix handling: split "j'espere" -> "j'" + "espere", "l'interfsce" -> "l'" + "interfsce"
-    {
-        auto apos = raw_typed.find('\'');
-        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
-            !lexicon_.isExactWord(raw_typed)) {
-            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
-            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
-                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
-                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
-                std::string orig_pfx = raw_typed.substr(0, apos + 1);
-                std::string stem = raw_typed.substr(apos + 1);
-                std::vector<TouchPoint> stem_touches;
-                if (touches.size() == raw_typed.size()) {
-                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
-                }
-                CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + orig_pfx);
-                dec.score_outcome = sub.score_outcome;
-                dec.commit_text = orig_pfx + sub.commit_text;
-                dec.was_autocorrected = sub.was_autocorrected;
-                dec.is_accent_only = sub.is_accent_only;
-                dec.confidence = sub.confidence;
-                for (const auto& s : sub.suggestions) {
-                    dec.suggestions.push_back(orig_pfx + s);
-                }
-                return dec;
-            }
+    if (auto part = splitElision(lexicon_, raw_typed, touches)) {
+        auto sub = decideOnCommit(display_id, part->stem, part->touches, context_before + part->prefix);
+        dec.score_outcome = sub.score_outcome;
+        dec.commit_text = part->prefix + sub.commit_text;
+        dec.was_autocorrected = sub.was_autocorrected;
+        dec.is_accent_only = sub.is_accent_only;
+        dec.confidence = sub.confidence;
+        for (const auto& suggestion : sub.suggestions) {
+            dec.suggestions.push_back(part->prefix + suggestion);
         }
+        return dec;
     }
 
     const auto& sp = spatialFor(display_id);

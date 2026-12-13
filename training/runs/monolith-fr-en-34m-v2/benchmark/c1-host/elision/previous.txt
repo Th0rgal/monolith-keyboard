@@ -1,0 +1,12 @@
+[FAIL] Elision commit uses stem-only taps and preserves punctuation
+[FAIL] Elision suggestions preserve canonical stem tap alignment
+[FAIL] Elision suggestions preserve canonical stem tap alignment
+[FAIL] Elision commit uses stem-only taps and preserves punctuation
+[FAIL] Incomplete stem taps use non-spatial fallback
+[FAIL] Unrelated stem taps use non-spatial fallback
+[FAIL] Whole-word taps count an apostrophe once, not by UTF-8 bytes
+[FAIL] Elision suggestions preserve canonical stem tap alignment
+[FAIL] Elision suggestions preserve canonical stem tap alignment
+[FAIL] French curly elision preserves raw spelling and punctuation
+[BENCH] Average commit decision latency (lexicon-only): 0.693125 ms
+10 FAILED, 65 PASSED
