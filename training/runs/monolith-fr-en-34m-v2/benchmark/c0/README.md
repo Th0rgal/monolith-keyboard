@@ -46,6 +46,8 @@ With Python 3.9+, one authorized Razr selected and Monolith already visible in a
 
 ## Outstanding gates
 
+The [unfolded supplement](unfolded/) covers display 0 visible idle memory, warm keyboard appearance, a stricter private inventory and a second isolated JNI run. The temporary blank editor was removed. The installed keyboard remained unchanged.
+
 The original privileged inventory script preserved in `razr/` could mask errors in pipelines. Treat the observed zero counts as inconclusive on their own. The retained APK and the unconditional failure path in its native loader establish the disabled backend independently.
 
 The authorized Razr 60 Ultra runs 0.2.15 with the matching packaged lexicon and a disabled neural loader. See the [physical receipt](razr/README.md) for the distinction between the live IME and the isolated JNI measurements. Missing gates include both-display end-to-end cold and warm timing, peak memory, energy per commit, sustained thermals and failure handling. Do not collect private typing logs. Keep the candidate off the phone.

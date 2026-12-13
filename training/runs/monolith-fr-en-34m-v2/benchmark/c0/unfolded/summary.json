@@ -1,0 +1,65 @@
+{
+  "end_to_end": null,
+  "installed_apk_sha256": "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787",
+  "isolated_jni_display_argument_0": {
+    "commit": {
+      "calls": 300,
+      "max_ms": 3.919947,
+      "over_22_ms": 0,
+      "p50_ms": 1.5127,
+      "p95_ms": 2.9046,
+      "p99_ms": 3.8376
+    },
+    "disabled_loader_matching_hit_flags": {
+      "corrupt": 60,
+      "missing": 60
+    },
+    "disagreements_vs_spark_lex_measured_only": {
+      "fr|tu veux un|cafe|café": {
+        "jni_hits": 0,
+        "spark_hits": 5
+      },
+      "mix|on fait une|pausse|pause": {
+        "jni_hits": 5,
+        "spark_hits": 0
+      },
+      "mix|on fera ça ce|weekend|weekend": {
+        "jni_hits": 5,
+        "spark_hits": 0
+      }
+    },
+    "fix": [
+      110,
+      150
+    ],
+    "load_ns_once": 86231980,
+    "next": {
+      "calls": 300,
+      "max_ms": 0.007865,
+      "over_22_ms": 0,
+      "p50_ms": 0.0039,
+      "p95_ms": 0.0046,
+      "p99_ms": 0.0071
+    },
+    "next_top3": [
+      0,
+      300
+    ],
+    "preserve": [
+      150,
+      150
+    ],
+    "process_vm_hwm_kib": 135608
+  },
+  "jni_hit_flag_differences_all_rows_vs_folded": 0,
+  "visible_unfolded_idle_median": {
+    "PSS_KiB": 60726.0,
+    "RSS_KiB": 217784.0
+  },
+  "warm_ime_focus_to_inset_ns": {
+    "count": 6,
+    "max": 91339063,
+    "median": 85162865.0,
+    "min": 78280156
+  }
+}
