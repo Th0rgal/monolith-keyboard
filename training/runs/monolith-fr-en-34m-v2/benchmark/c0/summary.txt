@@ -1,0 +1,50 @@
+lex
+commit mean/p50/p95/p99 [0.364 0.337 0.626 0.853] >22 0
+fix 110 150 valid 15 valid errors 10
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [0. 0. 0. 0.] >22 0
+top3 0 300
+v1-q8_0
+rank 12 MAE/max vs v2 HF 2.0443315831833484 12.42005042648315
+commit mean/p50/p95/p99 [ 9.382  7.648 31.489 51.119] >22 19
+fix 135 150 valid 15 valid errors 5
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [1.746 1.441 1.852 1.933] >22 2
+top3 50 300
+v1-q4_k_m
+rank 12 MAE/max vs v2 HF 2.113983634905571 12.207450426483156
+commit mean/p50/p95/p99 [ 8.089  5.662 36.293 52.313] >22 20
+fix 130 150 valid 15 valid errors 5
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [ 2.072  1.264  1.741 36.79 ] >22 6
+top3 40 300
+v2-f16
+ordinary 528 528
+NFD 0 4
+special 0 8
+rank 12 MAE/max vs v2 HF 0.0013708922494782222 0.0035001724243155508
+commit mean/p50/p95/p99 [13.651 11.412 41.946 60.226] >22 26
+fix 130 150 valid 15 valid errors 5
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [2.323 2.123 2.318 2.361] >22 2
+top3 60 300
+v2-q8_0
+ordinary 528 528
+NFD 0 4
+special 0 8
+rank 12 MAE/max vs v2 HF 0.042882943454583516 0.15304283676147534
+commit mean/p50/p95/p99 [ 8.551  7.153 14.042 43.648] >22 14
+fix 135 150 valid 15 valid errors 5
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [1.536 1.466 1.865 1.971] >22 0
+top3 65 300
+v2-q4_k_m
+ordinary 528 528
+NFD 0 4
+special 0 8
+rank 12 MAE/max vs v2 HF 0.27882535628822097 1.0762428367614731
+commit mean/p50/p95/p99 [ 7.471  5.588 31.362 48.769] >22 16
+fix 130 150 valid 15 valid errors 5
+keep 145 150 valid 145 valid errors 5
+next mean/p50/p95/p99 [1.582 1.263 1.719 1.763] >22 2
+top3 60 300
