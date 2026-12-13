@@ -129,6 +129,12 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadModel(
     return eng->loadLanguageModel(jstrToStd(env, gguf_path), static_cast<int>(threads)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jint JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeTokenizerProfile(JNIEnv*, jobject, jlong ptr) {
+    auto* engine = reinterpret_cast<AutocorrectEngine*>(ptr);
+    return engine ? engine->tokenizerProfile() : 0;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadCalibration(
     JNIEnv* env, jobject, jlong ptr, jint display_id, jstring json) {

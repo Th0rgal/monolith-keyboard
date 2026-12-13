@@ -23,6 +23,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.ime.HapticFeedback
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
 import md.th0rgal.monolithkeyboard.telemetry.SparkSyncWorker
@@ -512,16 +513,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshStats() {
-        val gguf = File(filesDir, "monolith-bilingual-fr-en.gguf")
         val personal = File(filesDir, "personal_lexicon.tsv")
         val cal0 = File(filesDir, "spatial_cal_d0.json")
         val cal1 = File(filesDir, "spatial_cal_d1.json")
 
-        val ggufInfo = if (gguf.exists()) {
-            "Transformer GGUF : actif (${gguf.length() / (1024 * 1024)} MiB)"
-        } else {
-            "Transformer GGUF : embarqué ou en attente dans files/"
-        }
+        val ggufInfo = NativeEngine.imeStatus()
         val persInfo = if (personal.exists()) " · Dico perso : ${personal.readLines().size} mots" else ""
         val calInfo = " · Calib D0:${if (cal0.exists()) "✓" else "init"} D1:${if (cal1.exists()) "✓" else "init"}"
         modelStatusView.text = ggufInfo + persInfo + calInfo

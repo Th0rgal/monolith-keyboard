@@ -32,28 +32,23 @@ object PrivacyGuard {
         }
 
         val pkg = info.packageName.orEmpty().lowercase()
-        if (pkg in SENSITIVE_PACKAGES || pkg.contains("bank") || pkg.contains("wallet") || pkg.contains("pass")) {
+        if (pkg.isBlank() || pkg in SENSITIVE_PACKAGES || pkg.contains("bank") || pkg.contains("wallet") || pkg.contains("pass")) {
             return false
         }
 
         val inputClass = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
 
-        if (inputClass == InputType.TYPE_CLASS_NUMBER) {
-            // Skip numeric PIN / OTP / card fields
+        if (inputClass != InputType.TYPE_CLASS_TEXT || (info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) {
             return false
         }
-        if (inputClass == InputType.TYPE_CLASS_TEXT) {
-            when (variation) {
-                InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
-                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-                InputType.TYPE_TEXT_VARIATION_URI,
-                InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
-                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> return false
-            }
+        return when (variation) {
+            InputType.TYPE_TEXT_VARIATION_NORMAL,
+            InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+            InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE,
+            InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT -> true
+            else -> false
         }
-        return true
     }
 
     fun isPasswordField(info: EditorInfo?): Boolean {

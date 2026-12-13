@@ -312,8 +312,12 @@ int main(int argc, char** argv) {
         check(scorer.loadModel(gguf_path), "Load isolated scorer");
         const std::string context = "je préfère ";
         const std::vector<std::string> words = {"l'autocorrection", "clavier", "télémétrie"};
-        const auto reference = scorer.scoreCandidates(context, words, 2000);
-        check(reference.size() == words.size(), "Full multi-token batch");
+        ScoreOutcome outcome = ScoreOutcome::Skipped;
+        const auto reference = scorer.scoreCandidates(context, words, 2000, &outcome);
+        check(reference.size() == words.size() && outcome == ScoreOutcome::Complete, "Full multi-token batch");
+        check(scorer.scoreCandidates(context, words, 0, &outcome).empty() && outcome == ScoreOutcome::Disabled &&
+              scorer.scoreCandidates(context, {"ok", ""}, 2000, &outcome).empty() && outcome == ScoreOutcome::Failed,
+              "Disabled and failed batches cannot inherit a prior success");
         check(scorer.scoreCandidates(context, words, 0).empty() &&
               scorer.scoreCandidates(context, {"ok", ""}, 2000).empty() &&
               scorer.scoreCandidates(context, {"ok", std::string(4096, 'z')}, 2000).empty() &&

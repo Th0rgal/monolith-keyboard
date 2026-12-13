@@ -330,7 +330,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
 
         bool should_accent_a = false;
         if (reranker_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
-            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms);
+            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms,
+                                                    &dec.score_outcome);
             if (scores.size() == 2 && scores[1] > scores[0] + 0.35f) {
                 should_accent_a = true;
             }
@@ -382,6 +383,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                     stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
                 }
                 CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + orig_pfx);
+                dec.score_outcome = sub.score_outcome;
                 dec.commit_text = orig_pfx + sub.commit_text;
                 dec.was_autocorrected = sub.was_autocorrected;
                 dec.is_accent_only = sub.is_accent_only;
@@ -411,7 +413,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         std::vector<std::string> cand_words;
         cand_words.reserve(cands.size());
         for (const auto& c : cands) cand_words.push_back(matchCasing(raw_typed, c.word));
-        auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms);
+        auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &dec.score_outcome);
         if (lm_scores.size() == cands.size()) {
             scored = true;
             for (size_t i = 0; i < cands.size(); ++i) {

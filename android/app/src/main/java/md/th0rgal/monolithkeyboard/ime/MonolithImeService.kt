@@ -94,7 +94,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     private var currentDisplayId: Int = 0
     private var currentInputMode: InputFieldPolicy.InputMode = InputFieldPolicy.InputMode.TEXT
-    private var loggingAllowed: Boolean = false
+    private var fieldAllowsLearning = false
+    private val loggingAllowed: Boolean get() = fieldAllowsLearning && telemetry.enabled
     private var appCategory: String = "other"
     private var autocorrectEnabled: Boolean = true
     private var doubleSpacePeriodEnabled: Boolean = true
@@ -145,7 +146,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         haptics = HapticFeedback(this)
         telemetry = TypingTelemetryDb(this)
-        engine = NativeEngine()
+        engine = NativeEngine(ime = true)
         prefs.registerOnSharedPreferenceChangeListener(prefListener)
         applyPreferences()
 
@@ -843,7 +844,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             attribute.initialSelEnd >= 0 &&
             attribute.initialSelStart != attribute.initialSelEnd
 
-        loggingAllowed = PrivacyGuard.isSafeToLog(attribute) && prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
+        fieldAllowsLearning = PrivacyGuard.isSafeToLog(attribute)
         appCategory = PrivacyGuard.categorizePackage(attribute?.packageName)
         autocorrectEnabled = InputFieldPolicy.supportsAutocorrect(currentInputMode, attribute) &&
             prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
@@ -876,6 +877,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     override fun onFinishInput() {
+        fieldAllowsLearning = false
         super.onFinishInput()
         hasActiveSelection = false
         pendingBulkUndoText = null
@@ -1155,12 +1157,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             pendingUndo = null
 
             // Online personal spatial calibration + private log
-            if (touches.size == raw.length) {
+            if (loggingAllowed && touches.size == raw.length) {
                 engine.recordAccepted(currentDisplayId, raw, touches)
                 committedWordsSinceSave++
-                if (loggingAllowed) {
-                    logTouches(raw, touches)
-                }
+                logTouches(raw, touches)
             }
             if (loggingAllowed && raw.length >= 3) {
                 telemetry.logCorrection(
@@ -1194,8 +1194,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 ic.deleteSurroundingText(expectedSuffix.length, 0)
                 ic.commitText(undo.rawWord + undo.trailingDelim, 1)
                 pendingUndo = null
-                engine.recordReverted(undo.rawWord, undo.correctedWord)
                 if (loggingAllowed) {
+                    engine.recordReverted(undo.rawWord, undo.correctedWord)
                     telemetry.logCorrection(
                         displayId = currentDisplayId,
                         appCategory = appCategory,
@@ -1425,7 +1425,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                     ic.endBatchEdit()
                 }
                 pendingUndo = null
-                if (clean == undo.rawWord) {
+                if (loggingAllowed && clean == undo.rawWord) {
                     engine.recordReverted(undo.rawWord, undo.correctedWord)
                 }
                 if (loggingAllowed) {

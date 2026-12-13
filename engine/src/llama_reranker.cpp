@@ -20,7 +20,7 @@ constexpr size_t kMaxCandidates = 12;
 
 struct LlamaReranker::Impl {
     std::mutex mu;
-    std::atomic<bool> loaded{false};
+    std::atomic<int> profile{0};
 #ifdef MONOLITH_WITH_LLAMA
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
@@ -38,7 +38,11 @@ LlamaReranker::~LlamaReranker() {
 }
 
 bool LlamaReranker::isLoaded() const {
-    return impl_->loaded;
+    return tokenizerProfile() != 0;
+}
+
+int LlamaReranker::tokenizerProfile() const {
+    return impl_->profile.load();
 }
 
 void LlamaReranker::unload() {
@@ -48,7 +52,7 @@ void LlamaReranker::unload() {
 }
 
 void LlamaReranker::unloadLocked() {
-    impl_->loaded = false;
+    impl_->profile = 0;
 #ifdef MONOLITH_WITH_LLAMA
     if (impl_->ctx) {
         llama_free(impl_->ctx);
@@ -95,8 +99,9 @@ bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n
         return false;
     }
     const auto probe = tokenizeText(impl_->vocab, "je suis ici keyboard café", true);
-    if ((probe != std::vector<llama_token>{1, 1422, 1487, 2258, 15233, 10583} &&
-         probe != std::vector<llama_token>{1, 1411, 1443, 2255, 15418, 10535}) ||
+    const bool version_one = probe == std::vector<llama_token>{1, 1422, 1487, 2258, 15233, 10583};
+    const bool version_two = probe == std::vector<llama_token>{1, 1411, 1443, 2255, 15418, 10535};
+    if ((!version_one && !version_two) ||
         tokenizeText(impl_->vocab, "<s>", false) != std::vector<llama_token>{31, 86, 33}) {
         unloadLocked();
         return false;
@@ -114,11 +119,10 @@ bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n
 
     impl_->ctx = llama_init_from_model(impl_->model, cparams);
     if (!impl_->ctx) {
-        llama_model_free(impl_->model);
-        impl_->model = nullptr;
+        unloadLocked();
         return false;
     }
-    impl_->loaded = true;
+    impl_->profile = version_one ? 1 : 2;
     return true;
 #endif
 }
@@ -204,17 +208,27 @@ bool ensurePrefixEvaluated(llama_context* ctx,
 std::vector<float> LlamaReranker::scoreCandidates(
     const std::string& context_prefix,
     const std::vector<std::string>& candidates,
-    int max_budget_ms) {
+    int max_budget_ms,
+    ScoreOutcome* outcome) {
+    if (outcome) *outcome = ScoreOutcome::Failed;
+    if (max_budget_ms <= 0) {
+        if (outcome) *outcome = ScoreOutcome::Disabled;
+        return {};
+    }
 #ifndef MONOLITH_WITH_LLAMA
     (void)context_prefix;
     (void)candidates;
-    (void)max_budget_ms;
     return {};
 #else
-    if (candidates.empty() || candidates.size() > kMaxCandidates || max_budget_ms <= 0) return {};
+    if (candidates.empty() || candidates.size() > kMaxCandidates) return {};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_budget_ms);
+    const auto expired = [&] {
+        if (std::chrono::steady_clock::now() < deadline) return false;
+        if (outcome) *outcome = ScoreOutcome::Deadline;
+        return true;
+    };
     std::unique_lock<std::mutex> lock(impl_->mu, std::try_to_lock);
-    if (!lock || !impl_->loaded) return {};
+    if (!lock || !isLoaded()) return {};
 
     // GPT-2 ByteLevel BPE attaches spaces to the START of words ("Ġword").
     // Strip trailing space from context_prefix and prepend a single space to each candidate
@@ -266,7 +280,7 @@ std::vector<float> LlamaReranker::scoreCandidates(
         scores.push_back(static_cast<float>(base_logits[tokens.front()] - base_normalizer));
         branches.push_back(std::move(tokens));
     }
-    if (tail_count > impl_->n_ctx || std::chrono::steady_clock::now() >= deadline) return {};
+    if (tail_count > impl_->n_ctx || expired()) return {};
     if (tail_count > 0) {
         auto* memory = llama_get_memory(impl_->ctx);
         llama_batch batch = llama_batch_init(tail_count, 0, 1);
@@ -303,8 +317,8 @@ std::vector<float> LlamaReranker::scoreCandidates(
             }
         }
     }
-    if (std::chrono::steady_clock::now() >= deadline ||
-        !std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) return {};
+    if (expired() || !std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) return {};
+    if (outcome) *outcome = ScoreOutcome::Complete;
     return scores;
 #endif
 }
@@ -318,7 +332,7 @@ std::vector<std::pair<std::string, float>> LlamaReranker::predictNextWords(
     return {};
 #else
     std::unique_lock<std::mutex> lock(impl_->mu, std::try_to_lock);
-    if (!lock || !impl_->loaded || top_k <= 0) return {};
+    if (!lock || !isLoaded() || top_k <= 0) return {};
 
     std::string ctx_str = context_prefix;
     while (!ctx_str.empty() && ctx_str.back() == ' ') {
