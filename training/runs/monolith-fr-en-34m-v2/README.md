@@ -14,6 +14,12 @@ sha256sum -c SHA256SUMS
 
 Load `hf_final` with `LlamaForCausalLM.from_pretrained` and `PreTrainedTokenizerFast.from_pretrained`. Use this tokenizer, not v1. The tied FP16 weights are for inference or further fine-tuning, not an optimizer checkpoint.
 
+## Experimental GGUF and benchmark
+
+The [F16, Q8_0 and Q4_K_M exports](gguf/) are for testing, **not deployment**. Verify them from this directory with `(cd gguf && sha256sum -c gguf.sha256)`. See [results and limitations](benchmark/RESULTS.md) and [raw summary](benchmark/summary.txt). All exports loaded but failed at least one native correction test. Passing the 12 ranking prompts is not a release gate.
+
+To rebuild and compare to the private `lm-v1` release on Linux, run `bash benchmark/reproduce.sh` from this directory. Requires a materialized HF checkpoint, authenticated GitHub CLI, curl, CMake, GCC with C++17, and Python 3.12 with venv. The script prints a disposable working directory and keeps the logs there. It compiles llama.cpp b7406 for CPU and runs the engine at the current checkout; use the original engine revision for comparisons. Set `BENCH_CPUS=5-8` only if those cores are available. The comparison continues after native suite failures to report results for every model; inspect each suite log rather than relying on the wrapper exit status.
+
 ## Run record
 
 - Code: `0c2d0ef6c07c61d54a2491829aa9f25b3d7033f3`. Settings and data mix: [audit](AUDIT.md). Streaming sources were not revision-pinned; this is not a bit-exact replay recipe.

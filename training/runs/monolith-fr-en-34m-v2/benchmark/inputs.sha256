@@ -1,0 +1,7 @@
+cabe51c646b6e8215676427232da9680715c9c7d588c838fc43424c449a333e7  ../run/hf_final/config.json
+953a4e5f6404bc5d7ce72e85e1219dce9c82348becc1c12d177d358aab388f3c  ../run/hf_final/generation_config.json
+e6915ab6037b7cd6ed3dc75cb94178bc974396aa136301febbdf054512a9fa63  ../run/hf_final/model.safetensors
+9046da57c270c8e74d0f38832b4adce269c9d914ef21d2a0925e7772152dd793  ../run/hf_final/special_tokens_map.json
+8f704c735db3cd85ac7b0832fcb1440e337868c800c2bd0df032973ffbd090a9  ../run/hf_final/tokenizer.json
+54e4e92076dec90ebf70ab5584e653e18ec95698fc4bfe8c77cdaf28ed99712f  ../run/hf_final/tokenizer_config.json
+8e2d41942c93a19f58bc2d1613bef543fbf31c1349f8104a5f7ddda7f33dc1b3  ../monolith-keyboard/android/app/src/main/assets/monolith_lexicon.bin

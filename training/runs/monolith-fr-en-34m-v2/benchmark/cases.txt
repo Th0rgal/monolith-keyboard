@@ -1,0 +1,60 @@
+fr|on se retrouve à la|garee|gare
+fr|elle arrive demain|matni|matin
+fr|je rentre à la|maiosn|maison
+fr|il fait vraiment|frodi|froid
+fr|tu veux un|cafe|café
+fr|je pars en|vacnaces|vacances
+fr|merci pour ton|mesage|message
+fr|on prend le|trian|train
+fr|je suis très|contnet|content
+fr|je dois aller au|travial|travail
+fr|il est parti|hier|hier
+fr|la couleur du|ciel|ciel
+fr|le livre|dont|dont
+fr|il|a|a
+fr|elle vient de|loin|loin
+fr|je mange du|pain|pain
+fr|une tasse de|thé|thé
+fr|ce sont mes|amis|amis
+fr|le chat est|sur|sur
+fr|nous avons du|temps|temps
+en|please call me|tomorow|tomorrow
+en|we are going|hmoe|home
+en|can you send the|reprot|report
+en|see you next|weke|week
+en|meet me at the|staion|station
+en|thanks for your|hlep|help
+en|I will be|thre|there
+en|I left my|phoen|phone
+en|the water is|clod|cold
+en|we need more|tiem|time
+en|turn on the|light|light
+en|we drove for an|hour|hour
+en|I live near the|sea|sea
+en|call me when you|can|can
+en|please put it|here|here
+en|this is my|address|address
+en|thank you so|much|much
+en|the book is|mine|mine
+en|they took the|bus|bus
+en|we made a|plan|plan
+mix|je prépare le|buidl|build
+mix|send me the|résmué|résumé
+mix|je viens de lire ton|emial|email
+mix|on fait une|pausse|pause
+mix|merci pour le|feedbak|feedback
+mix|le nouveau|desgin|design
+mix|let's go to the|marche|marché
+mix|peux tu ouvrir le|lienn|lien
+mix|je dois changer le|passwrod|password
+mix|on va tester le|servre|server
+mix|on a fini le|test|test
+mix|je vérifie le|code|code
+mix|tu as vu mon|mail|mail
+mix|I love this|café|café
+mix|je passe par|SSH|SSH
+mix|on regarde la|FAQ|FAQ
+mix|please check the|API|API
+mix|je regarde le|film|film
+mix|le serveur est|online|online
+mix|on fera ça ce|weekend|weekend
