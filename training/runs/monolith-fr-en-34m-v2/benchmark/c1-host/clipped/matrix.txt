@@ -1,0 +1,15 @@
+monolith-bilingual-fr-en-q4_k_m.gguf
+Matched pairs=40 intact/clipped p50_us=1103/1102 p95_us=3399/3395
+JNI smoke passed
+monolith-bilingual-fr-en-q8_0.gguf
+Matched pairs=40 intact/clipped p50_us=1167/1139 p95_us=3350/3344
+JNI smoke passed
+monolith-fr-en-34m-v2-f16.gguf
+Matched pairs=40 intact/clipped p50_us=2160/2143 p95_us=3590/3575
+JNI smoke passed
+monolith-fr-en-34m-v2-q4_k_m.gguf
+Matched pairs=40 intact/clipped p50_us=1200/1119 p95_us=3370/3391
+JNI smoke passed
+monolith-fr-en-34m-v2-q8_0.gguf
+Matched pairs=40 intact/clipped p50_us=1149/1159 p95_us=3342/3327
+JNI smoke passed

@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <unicode/ustring.h>
+#include <unicode/utf16.h>
 
 #include <memory>
 #include <string>
@@ -12,18 +13,22 @@ namespace {
 using monolith::AutocorrectEngine;
 using monolith::TouchPoint;
 
-std::string jstrToStd(JNIEnv* env, jstring s) {
+enum class InputKind { Exact, LeftContext };
+
+std::string jstrToStd(JNIEnv* env, jstring s, InputKind kind = InputKind::Exact) {
     if (!s) return {};
     const jsize length = env->GetStringLength(s);
     if (length == 0 || length > INT32_MAX / 3) return {};
     const jchar* chars = env->GetStringChars(s, nullptr);
     if (!chars) return {};
-    std::vector<UChar> source(chars, chars + length);
+    const int32_t skip = kind == InputKind::LeftContext && U16_IS_TRAIL(chars[0]) ? 1 : 0;
+    std::vector<UChar> source(chars + skip, chars + length);
     env->ReleaseStringChars(s, chars);
+    if (source.empty()) return {};
     UErrorCode status = U_ZERO_ERROR;
     int32_t bytes = 0;
     std::string out(length * 3, '\0');
-    u_strToUTF8(out.data(), out.size(), &bytes, source.data(), length, &status);
+    u_strToUTF8(out.data(), out.size(), &bytes, source.data(), length - skip, &status);
     if (U_FAILURE(status)) return {};
     out.resize(bytes);
     return out;
@@ -159,7 +164,7 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeSuggestWhileTyping(
     if (!eng) return toJStringArray(env, {});
     auto touches = unpackTouches(env, xs, ys, keys);
     auto suggs = eng->suggestWhileTyping(
-        static_cast<int>(display_id), jstrToStd(env, raw), touches, jstrToStd(env, ctx));
+        static_cast<int>(display_id), jstrToStd(env, raw), touches, jstrToStd(env, ctx, InputKind::LeftContext));
     return toJStringArray(env, suggs);
 }
 
@@ -174,7 +179,7 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeDecideOnCommit(
     auto touches = unpackTouches(env, xs, ys, keys);
     const auto typed = jstrToStd(env, raw);
     if (typed.empty() && raw && env->GetStringLength(raw) > 0) return toJStringArray(env, {});
-    auto dec = eng->decideOnCommit(static_cast<int>(display_id), typed, touches, jstrToStd(env, ctx));
+    auto dec = eng->decideOnCommit(static_cast<int>(display_id), typed, touches, jstrToStd(env, ctx, InputKind::LeftContext));
     std::vector<std::string> packed;
     packed.push_back(dec.commit_text);
     packed.push_back(dec.was_autocorrected ? "1" : "0");
@@ -189,7 +194,7 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativePredictNextWords(
     JNIEnv* env, jobject, jlong ptr, jstring ctx, jint top_k) {
     auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
     if (!eng) return toJStringArray(env, {});
-    return toJStringArray(env, eng->predictNextWords(jstrToStd(env, ctx), static_cast<int>(top_k)));
+    return toJStringArray(env, eng->predictNextWords(jstrToStd(env, ctx, InputKind::LeftContext), static_cast<int>(top_k)));
 }
 
 JNIEXPORT void JNICALL
