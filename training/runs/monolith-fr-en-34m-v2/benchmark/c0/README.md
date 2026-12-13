@@ -17,6 +17,10 @@ Same 60 synthetic cases, seed 907, one warm-up and five measured sweeps. See `su
 
 Lexicon-only 53/53. All five GGUFs loaded, **all five native suites exited 1**. The wrapper continues on failure. First failures only: v1 Q8 `n'hesite → n'hésité`, both Q4s `Etait → C'était`, v2 F16 and Q8 `ui → ui` in `Ok ceci est ui`. In `conversion`, ten additional invocations of `taskset -c 5-8 ./suite ../monolith-keyboard/android/app/src/main/assets/monolith_lexicon.bin monolith-fr-en-34m-v2-q8_0.gguf` all exited 1 on `ui`. The earlier v2 Q8 `Etait → Cétait` remains open; different first failure is not proof of repair. Cause not isolated.
 
+## Read-only inventory on an authorized ADB workstation
+
+With Python 3.9+, one authorized Razr selected and Monolith already visible in a blank non-sensitive field, run `python3 tools/razr_inventory.py` from the checkout root. The script does not install, switch IMEs, collect text or request root. It hashes installed APKs and attempts to match the private GGUF path and inode against the running process using Android's `run-as`. Only a count of matching mappings leaves the phone, not the memory map. Release builds may prohibit this. Null fields and `unverified` are missing evidence, not proof of lexicon-only operation. A mapping is not proof that the engine actually used the weights. RSS is an instantaneous process sample, not peak memory. Do not send raw ADB logs.
+
 ## Outstanding gates
 
 No authorized Razr connection. Still need actual installed APK and loaded model identity, cold/warm timing, memory, energy and fallback measurements on both displays using synthetic input. Do not infer runtime state from asset presence or request private typing logs. No quorum, merge or deployment yet. Target after acceptance: isolated Spark evaluation only. Preserve the previous bundle, verify hashes before activation; rollback by restoring the prior verified selection (or removing only the new selection on first install), then verify the restored state. No phone change for C0.
