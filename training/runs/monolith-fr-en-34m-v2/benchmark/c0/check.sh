@@ -4,7 +4,10 @@ set -eu
 cd "$(dirname "$0")"
 sha256sum -c SHA256SUMS
 python3 -B verify.py
-python3 -B -m unittest -v test_verify
+python3 -B -m unittest -v test_verify test_inventory
+(cd weights && python3 -B -m unittest -v test_audit)
+(cd physical && python3 -B -m unittest -v test_validate)
+(cd rehearsal && python3 -B -m unittest -v test_rehearsal && python3 -B rehearsal.py)
 cd razr
 sha256sum -c SHA256SUMS
 python3 -B -m unittest -v test_receipt

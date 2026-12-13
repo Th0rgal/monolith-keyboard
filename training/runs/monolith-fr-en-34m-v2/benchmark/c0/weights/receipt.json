@@ -1,0 +1,48 @@
+{
+  "files": {
+    "v1/monolith-bilingual-fr-en-q4_k_m.gguf": {
+      "bytes": 22595456,
+      "sha256": "960b87c6ffcce247e8dd36cadeaa866d19173e8ba32d1ba48caa4b3716e11214"
+    },
+    "v1/monolith-bilingual-fr-en-q8_0.gguf": {
+      "bytes": 36263808,
+      "sha256": "2204d6871e95baf9f8137530a3d6fdb364e65625bef22ef8697a88b503a5f495"
+    },
+    "v1/tokenizer.json": {
+      "bytes": 1144294,
+      "sha256": "e9c50f1ab0d2a331815fc841b1417c982535ab68bfc8f1293441302631d93177"
+    },
+    "v2/gguf/monolith-fr-en-34m-v2-f16.gguf": {
+      "bytes": 67720352,
+      "sha256": "9ac8bd1317b78fe977cc4f453d68ef0b6c9b9116d904950d29966af2cfa77cab"
+    },
+    "v2/gguf/monolith-fr-en-34m-v2-q4_k_m.gguf": {
+      "bytes": 22594752,
+      "sha256": "742c7aec70abc9ecb5ae80ffbf81b5756f65063ac6348e9f8389916842b44777"
+    },
+    "v2/gguf/monolith-fr-en-34m-v2-q8_0.gguf": {
+      "bytes": 36263104,
+      "sha256": "17f4d58e649e118ce33d7f115f7e71cf43a7de90e3750e026bf529100a4f54a8"
+    },
+    "v2/hf_final/model.safetensors": {
+      "bytes": 67134344,
+      "sha256": "e6915ab6037b7cd6ed3dc75cb94178bc974396aa136301febbdf054512a9fa63"
+    },
+    "v2/hf_final/tokenizer.json": {
+      "bytes": 1143369,
+      "sha256": "8f704c735db3cd85ac7b0832fcb1440e337868c800c2bd0df032973ffbd090a9"
+    }
+  },
+  "v2_weights": {
+    "finite_fp16": 33563136,
+    "header_sha256": "9fb47a6103aab2892d9d9c3c3f43b624b3b8fb54d5044fe4117d27e42180db18",
+    "matrices": 57,
+    "tensors": 74,
+    "vectors": 17
+  },
+  "vocabulary": {
+    "entries_per_version": 16384,
+    "shared_tokens": 15787,
+    "shared_tokens_with_same_id": 462
+  }
+}

@@ -6,6 +6,23 @@
 
 Run `sh check.sh` here with Python 3.10+ and GNU coreutils. It performs offline checks on the Spark and [Razr](razr/) receipts, validates the six seed-907 sweeps per mode and engine, and tests rejection of changed data. LFS pointer validation checks only the recorded identity where the payload is absent. A successful integrity check preserves known failures. It does not certify a deployable model.
 
+## Off-device pipeline for a trusted commit
+
+With a full clean clone, Python 3.10+, C++17 and Git, run the following from the repository root. This checks the C0 diff against its base, creates a disposable local clone at the named commit, runs the evidence checks, builds the disabled-backend lexicon tests, and compares four historical engine builds on both logical display IDs with the archived replay. No third-party neural code is built or linked.
+
+```sh
+c0=training/runs/monolith-fr-en-34m-v2/benchmark/c0
+CXX=g++ python3 -B "$c0/ci.py" "$(git rev-parse HEAD)"
+```
+
+For the complete local replay, append all these options to the Python command.
+
+- `--v1 /path/to/lm-v1 --v2 /path/to/monolith-fr-en-34m-v2` requires the [eight materialized files](weights/). The original scan verified 33,563,136 finite FP16 values. Only 462 vocabulary entries have the same ID in both tokenizers.
+- `--apk /path/to/original.apk` verifies the retained 0.2.15 APK and packaged components against the frozen physical receipt. Keep the APK outside this repository.
+- `--jvm` runs the seven unmodified Android host tests. Preload Gradle 8.11.1 and its dependencies. Use JDK 17, Android SDK 35 and optionally set `AAPT2` to an absolute path to a compatible executable. On this AArch64 Linux host, SDK build-tools 36.0.0 AAPT2 ran under qemu-x86_64. The Android Gradle plugin used compile SDK 35.
+
+The [rollback rehearsal](rehearsal/) uses temporary storage. The [physical validator](physical/) has synthetic tests only. A passing local pipeline is neither a hosted CI result nor evidence of end-to-end phone performance. Keep the draft open until all roadmap gates have independent receipts.
+
 ## Historical Spark replay
 
 The original invocation from the parent benchmark directory on Spark was `BENCH_CPUS=5-8 nice -n 10 bash reproduce.sh`. This is a historical control. The new inference target is lean-infer. One build; GCC 13.3.0, CMake 3.28.3, Python 3.12.3, pinned requirements and llama.cpp b7406 in `build.sh`. In the resulting `conversion` directory run `sha256sum -c "$BENCH/engine.sha256" -c "$BENCH/inputs.sha256" -c "$BENCH/../gguf/gguf.sha256"` with BENCH set to the absolute source benchmark directory. All checks passed, including byte-identical v2 exports. `lm-v1` hashes:
