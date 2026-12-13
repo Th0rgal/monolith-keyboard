@@ -1,0 +1,323 @@
+{
+  "params": 33563136,
+  "total_tokens": 449970176,
+  "final_eval": {
+    "accuracy": 1.0,
+    "correct": 12,
+    "total": 12,
+    "details": [
+      {
+        "ctx": "je trouve le clavier beaucoup plus ",
+        "best": "agréable",
+        "expected": "agréable",
+        "ok": true,
+        "scores": [
+          [
+            "agréable",
+            -5.772047996520996
+          ],
+          [
+            "ageable",
+            -18.65726089477539
+          ],
+          [
+            "agressif",
+            -7.828865200281143
+          ]
+        ]
+      },
+      {
+        "ctx": "j'ai déjà fini de ",
+        "best": "manger",
+        "expected": "manger",
+        "ok": true,
+        "scores": [
+          [
+            "manger",
+            -6.210952281951904
+          ],
+          [
+            "manager",
+            -12.9054594039917
+          ],
+          [
+            "mangé",
+            -13.847899913787842
+          ]
+        ]
+      },
+      {
+        "ctx": "c'est vraiment très ",
+        "best": "bien",
+        "expected": "bien",
+        "ok": true,
+        "scores": [
+          [
+            "bien",
+            -2.059943914413452
+          ],
+          [
+            "bein",
+            -17.869290828704834
+          ],
+          [
+            "bain",
+            -14.852229118347168
+          ]
+        ]
+      },
+      {
+        "ctx": "il était une fois dans un ",
+        "best": "pays",
+        "expected": "pays",
+        "ok": true,
+        "scores": [
+          [
+            "pays",
+            -5.084522724151611
+          ],
+          [
+            "paye",
+            -15.022042751312256
+          ],
+          [
+            "paya",
+            -18.53311777114868
+          ]
+        ]
+      },
+      {
+        "ctx": "on se voit demain matin pour le ",
+        "best": "café",
+        "expected": "café",
+        "ok": true,
+        "scores": [
+          [
+            "café",
+            -5.836057662963867
+          ],
+          [
+            "cafe",
+            -12.359654426574707
+          ],
+          [
+            "cage",
+            -12.491700172424316
+          ]
+        ]
+      },
+      {
+        "ctx": "I think this keyboard feels much ",
+        "best": "better",
+        "expected": "better",
+        "ok": true,
+        "scores": [
+          [
+            "better",
+            -2.2995967864990234
+          ],
+          [
+            "bettre",
+            -26.56092071533203
+          ],
+          [
+            "butter",
+            -12.854448318481445
+          ]
+        ]
+      },
+      {
+        "ctx": "please send me the ",
+        "best": "file",
+        "expected": "file",
+        "ok": true,
+        "scores": [
+          [
+            "file",
+            -6.7115325927734375
+          ],
+          [
+            "fiel",
+            -12.118413925170898
+          ],
+          [
+            "fill",
+            -9.17613410949707
+          ]
+        ]
+      },
+      {
+        "ctx": "we should ship the ",
+        "best": "release",
+        "expected": "release",
+        "ok": true,
+        "scores": [
+          [
+            "release",
+            -9.174686431884766
+          ],
+          [
+            "relaese",
+            -24.220778465270996
+          ],
+          [
+            "realise",
+            -14.993121147155762
+          ]
+        ]
+      },
+      {
+        "ctx": "j'ai push le fix sur ",
+        "best": "github",
+        "expected": "github",
+        "ok": true,
+        "scores": [
+          [
+            "github",
+            -1.883218765258789
+          ],
+          [
+            "githbu",
+            -31.050949573516846
+          ],
+          [
+            "git",
+            -13.094560146331787
+          ]
+        ]
+      },
+      {
+        "ctx": "le clavier est beaucoup plus ",
+        "best": "smooth",
+        "expected": "smooth",
+        "ok": true,
+        "scores": [
+          [
+            "smooth",
+            -2.029707670211792
+          ],
+          [
+            "smoth",
+            -20.177719116210938
+          ],
+          [
+            "smoot",
+            -19.674299240112305
+          ]
+        ]
+      },
+      {
+        "ctx": "don't forget to ",
+        "best": "check",
+        "expected": "check",
+        "ok": true,
+        "scores": [
+          [
+            "check",
+            -4.846856117248535
+          ],
+          [
+            "chcek",
+            -28.685057163238525
+          ],
+          [
+            "cheek",
+            -12.583503484725952
+          ]
+        ]
+      },
+      {
+        "ctx": "je suis allé à la ",
+        "best": "maison",
+        "expected": "maison",
+        "ok": true,
+        "scores": [
+          [
+            "maison",
+            -3.6465468406677246
+          ],
+          [
+            "maiosn",
+            -29.04792022705078
+          ],
+          [
+            "mison",
+            -16.929802894592285
+          ]
+        ]
+      }
+    ]
+  },
+  "history": [
+    {
+      "step": 1000,
+      "tokens": 32768000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 2000,
+      "tokens": 65536000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 3000,
+      "tokens": 98304000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 4000,
+      "tokens": 131072000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 5000,
+      "tokens": 163840000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 6000,
+      "tokens": 196608000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 7000,
+      "tokens": 229376000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 8000,
+      "tokens": 262144000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 9000,
+      "tokens": 294912000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 10000,
+      "tokens": 327680000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 11000,
+      "tokens": 360448000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 12000,
+      "tokens": 393216000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 13000,
+      "tokens": 425984000,
+      "sanity_acc": 1.0
+    },
+    {
+      "step": 13732,
+      "tokens": 449970176,
+      "sanity_acc": 1.0
+    }
+  ]
+}

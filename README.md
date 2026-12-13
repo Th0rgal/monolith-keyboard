@@ -11,6 +11,8 @@ Clavier Android QWERTY bilingue **FR / EN** conçu from scratch pour le **Motoro
   - Haptique calibrée en amplitude (`VibrationEffect.createOneShot`, 6–22 ms, amplitude 32–255).
 - **Collecte privée locale & boucle de calibration perso** : SQLite local (automatiquement coupé sur mots de passe, OTP, incognito, Bitwarden, Wallet et banques), export JSONL explicite pour recalibrer les hitboxes 2D et fine-tuner le Transformer.
 
+**Modèle expérimental :** [Monolith LM v2 — FR/EN 34M](training/runs/monolith-fr-en-34m-v2/) (450 M de tokens, poids FP16 via Git LFS). Ce point de contrôle ne remplace pas le modèle installé sur le téléphone.
+
 ## Architecture
 
 ```
