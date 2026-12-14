@@ -15,6 +15,15 @@ class InputFieldPolicyTest {
     }
 
     @Test
+    fun refusesUnknownOrNoSuggestionEditors() {
+        val mode = InputFieldPolicy.InputMode.TEXT
+        assertFalse(InputFieldPolicy.supportsAutocorrect(mode, null))
+        assertFalse(InputFieldPolicy.supportsAutocorrect(mode, editor(InputType.TYPE_NULL)))
+        assertFalse(InputFieldPolicy.supportsAutocorrect(mode,
+            editor(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)))
+    }
+
+    @Test
     fun resolvesModesByInputType() {
         assertEquals(
             InputFieldPolicy.InputMode.TEXT,

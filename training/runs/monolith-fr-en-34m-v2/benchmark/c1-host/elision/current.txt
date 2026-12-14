@@ -1,0 +1,2 @@
+[BENCH] Average commit decision latency (lexicon-only): 0.6991 ms
+ALL 75 ENGINE TESTS PASSED!

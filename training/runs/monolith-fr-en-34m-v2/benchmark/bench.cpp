@@ -1,7 +1,8 @@
 #include "autocorrect_engine.h"
-#include "llama.h"
+#include "llama_tokenization.h"
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -15,6 +16,9 @@ double elapsed(Clock::time_point start) {
 
 int main(int argc, char **argv) {
     if (argc != 4) return 1;
+    const char* configured = std::getenv("MONOLITH_BENCH_THREADS");
+    const int threads = configured ? std::stoi(configured) : 4;
+    if (threads < 1 || threads > 6) return 9;
     std::string mode = argv[1], path = argv[2], line;
     if (mode == "tokens") {
         llama_backend_init();
@@ -25,10 +29,9 @@ int main(int argc, char **argv) {
         if (!model) return 2;
         auto vocab = llama_model_get_vocab(model);
         while (std::getline(std::cin, line)) {
-            std::vector<llama_token> ids(line.size() + 8);
-            int count = llama_tokenize(vocab, line.data()+1, line.size()-1, ids.data(), ids.size(), line[0]=='1', false);
-            if (count < 0) return 3;
-            for (int pos = 0; pos < count; ++pos) std::cout << ids[pos] << ' ';
+            if (line.empty()) return 3;
+            const auto ids = tokenizeText(vocab, line.substr(1), line[0] == '1');
+            for (const auto token : ids) std::cout << token << ' ';
             std::cout << '\n';
         }
         llama_model_free(model);
@@ -36,7 +39,7 @@ int main(int argc, char **argv) {
     }
     if (mode == "scores") {
         LlamaReranker ranker;
-        if (!ranker.loadModel(path, 4, 128)) return 4;
+        if (!ranker.loadModel(path, threads, 128)) return 4;
         while (std::getline(std::cin, line)) {
             std::istringstream input(line);
             std::string context, word;
@@ -56,7 +59,7 @@ int main(int argc, char **argv) {
     AutocorrectEngine engine;
     if (!engine.loadLexicon(argv[3])) return 7;
     engine.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
-    if (path != "lex" && (!engine.loadLanguageModel(path, 4) || !engine.isLanguageModelLoaded())) return 8;
+    if (path != "lex" && (!engine.loadLanguageModel(path, threads) || !engine.isLanguageModelLoaded())) return 8;
     while (std::getline(std::cin, line)) {
         std::istringstream input(line);
         std::string group, context, raw, target;

@@ -1,19 +1,23 @@
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <string>
 #include <vector>
 
 #include "autocorrect_engine.h"
+#include "normalization.h"
 
 using namespace monolith;
 
 static int g_passed = 0;
+static int g_failed = 0;
 
 static void check(bool cond, const std::string& msg) {
     if (!cond) {
         std::cerr << "[FAIL] " << msg << "\n";
-        std::exit(1);
+        ++g_failed;
+        return;
     }
     ++g_passed;
     std::cout << "[PASS] " << msg << "\n";
@@ -25,11 +29,55 @@ int main(int argc, char** argv) {
 
     AutocorrectEngine eng;
     check(eng.loadLexicon(lex_path), "Load binary bilingual FR+EN+Tech lexicon");
+    if (g_failed) return 1;
+
+    {
+        AutocorrectEngine elision;
+        if (!elision.loadLexicon(lex_path)) return 1;
+        SpatialModel spatial;
+        auto samples = [&](const std::string& stem) {
+            std::vector<TouchPoint> result;
+            for (char key : Lexicon::foldAscii(stem)) {
+                const auto& stats = spatial.keyStats(key);
+                result.push_back({stats.cx, stats.cy, key});
+            }
+            result.back().x -= 0.045f;
+            return result;
+        };
+        for (const std::string prefix : {"l'", "l’"}) {
+            const auto touches = samples("avex");
+            const auto bare = elision.decideOnCommit(0, "avex", touches, "je " + prefix);
+            const auto full = elision.decideOnCommit(0, prefix + "avex", touches, "je ");
+            const auto fallback = elision.decideOnCommit(0, "avex", {}, "je " + prefix);
+            check(bare.commit_text != fallback.commit_text && full.commit_text == prefix + bare.commit_text,
+                  "Elision commit uses stem-only taps and preserves punctuation");
+            auto partial = touches;
+            partial.erase(partial.begin());
+            check(elision.decideOnCommit(0, prefix + "avex", partial, "je ").commit_text == prefix + fallback.commit_text,
+                  "Incomplete stem taps use non-spatial fallback");
+            auto mismatched = touches;
+            mismatched.front().key = 'x';
+            check(elision.decideOnCommit(0, prefix + "avex", mismatched, "je ").commit_text == prefix + fallback.commit_text,
+                  "Unrelated stem taps use non-spatial fallback");
+            auto complete = touches;
+            complete.insert(complete.begin(), {{0, 0, 'l'}, {0, 0, '\''}});
+            check(elision.decideOnCommit(0, prefix + "avex", complete, "je ").commit_text == prefix + bare.commit_text,
+                  "Whole-word taps count an apostrophe once, not by UTF-8 bytes");
+            for (const std::string stem : {"écrirw", "e\u0301crirw"}) {
+                const auto points = samples(stem);
+                auto expected = elision.suggestWhileTyping(0, stem, points, "je  de ");
+                for (auto& item : expected) item = prefix + item;
+                check(!expected.empty() && elision.suggestWhileTyping(0, prefix + stem, points, "je ") == expected,
+                      "Elision suggestions preserve canonical stem tap alignment");
+            }
+        }
+    }
 
     bool has_lm = false;
     if (!gguf_path.empty()) {
         has_lm = eng.loadLanguageModel(gguf_path, 4);
         check(has_lm, "Load GGUF bilingual Transformer model: " + gguf_path);
+        if (!has_lm) return 1;
     }
 
     // 1. Subtle French accent & apostrophe restoration on QWERTY (including capitalized!)
@@ -124,6 +172,9 @@ int main(int argc, char** argv) {
               "FR elision accent restore: j'espere -> " + dr4.commit_text);
 
         auto dr5 = eng.decideOnCommit(0, "n'hesite", {}, "non ");
+        const auto curly = eng.decideOnCommit(0, "n’hesite", {}, "non ");
+        check(curly.was_autocorrected && curly.commit_text == "n’hésite" && curly.raw_text == "n’hesite",
+              "French curly elision preserves raw spelling and punctuation");
         check(dr5.was_autocorrected && dr5.commit_text == "n'hésite",
               "FR elision accent restore: n'hesite -> " + dr5.commit_text);
 
@@ -282,6 +333,73 @@ int main(int argc, char** argv) {
               "GGUF contextual EN correction: bettre -> " + ctx_en.commit_text);
     }
 
+    {
+        const std::string decomposed = "cafe\u0301";
+        check(normalizeNfc(decomposed) == "café" && normalizeNfc("👍🏽") == "👍🏽" &&
+              normalizeNfc("\u0344") == "\u0308\u0301", "NFC composition, supplementary and expansion");
+        check(Lexicon::toLowerUtf8("CAFE\u0301") == "café", "Canonical lexical lookup");
+        for (const std::string& literal : std::vector<std::string>{decomposed, "<s>", "</s>", "<pad>", "<unk>"}) {
+            const auto decision = eng.decideOnCommit(0, literal, {}, "je veux un ");
+            check(!decision.was_autocorrected && decision.commit_text == literal && decision.raw_text == literal,
+                  "Preserve literal and undo bytes");
+        }
+        Lexicon tiny;
+        tiny.addPersonalWord("café", -1.0f);
+        tiny.addPersonalWord("cafe", -20.0f);
+        const auto retained = tiny.generateCandidates("cafe", {}, SpatialModel{}, 1.0f, 1);
+        check(retained.size() == 1 && retained.front().is_exact_raw && retained.front().word == "cafe",
+              "Keep low-frequency raw even in a single slot");
+        eng.addPersonalWord("ca");
+        check(eng.decideOnCommit(0, "ca", {}, "oui ").commit_text == "ca", "Personal word beats accent rule");
+    }
+    if (has_lm) {
+        LlamaReranker scorer;
+        check(scorer.loadModel(gguf_path), "Load isolated scorer");
+        const std::string context = "je préfère ";
+        const std::vector<std::string> words = {"l'autocorrection", "clavier", "télémétrie"};
+        ScoreOutcome outcome = ScoreOutcome::Skipped;
+        const auto reference = scorer.scoreCandidates(context, words, 2000, &outcome);
+        check(reference.size() == words.size() && outcome == ScoreOutcome::Complete, "Full multi-token batch");
+        check(scorer.scoreCandidates(context, words, 0, &outcome).empty() && outcome == ScoreOutcome::Disabled &&
+              scorer.scoreCandidates(context, {"ok", ""}, 2000, &outcome).empty() && outcome == ScoreOutcome::Failed,
+              "Disabled and failed batches cannot inherit a prior success");
+        check(scorer.scoreCandidates(context, words, 0).empty() &&
+              scorer.scoreCandidates(context, {"ok", ""}, 2000).empty() &&
+              scorer.scoreCandidates(context, {"ok", std::string(4096, 'z')}, 2000).empty() &&
+              scorer.scoreCandidates(context, std::vector<std::string>(13, "ok"), 2000).empty(),
+              "Reject entire batch for unavailable budget or invalid branch");
+        scorer.predictNextWords(context + "un autre ", 3);
+        const std::vector<std::string> reversed(words.rbegin(), words.rend());
+        const auto reordered = scorer.scoreCandidates("je pre\u0301fe\u0300re ", reversed, 2000);
+        bool comparable = reference.size() == words.size() && reordered.size() == words.size();
+        for (size_t index = 0; comparable && index < words.size(); ++index) {
+            const auto single = scorer.scoreCandidates(context, {words[index]}, 2000);
+            comparable = single.size() == 1 && std::abs(single.front() - reference[index]) < 0.01f &&
+                         std::abs(reordered[words.size() - index - 1] - reference[index]) < 0.01f;
+        }
+        check(comparable, "NFC, reversed order, singleton and prediction cache parity within 0.01 nat");
+        check(!scorer.loadModel(lex_path) && !scorer.isLoaded() && scorer.scoreCandidates(context, words).empty(),
+              "Invalid replacement disables old model");
+        check(scorer.loadModel(gguf_path) && scorer.scoreCandidates(context, words, 2000).size() == words.size(),
+              "Reload after failed swap");
+        AutocorrectEngine fallback;
+        AutocorrectEngine control;
+        check(fallback.loadLexicon(lex_path) && control.loadLexicon(lex_path) && fallback.loadLanguageModel(gguf_path),
+              "Initialize paired fallback engines");
+        auto config = fallback.config();
+        config.lm_budget_ms = 0;
+        fallback.setConfig(config);
+        for (const auto& probe : std::vector<std::pair<std::string, std::string>>{
+                 {"the water is ", "clod"}, {"je viens de lire ton ", "emial"}, {"je suis ", "Dams"},
+                 {"tu vas ", "a"}, {"je ", "n'hesite"}}) {
+            const auto actual = fallback.decideOnCommit(0, probe.second, {}, probe.first);
+            const auto expected = control.decideOnCommit(0, probe.second, {}, probe.first);
+            check(actual.commit_text == expected.commit_text && actual.suggestions == expected.suggestions &&
+                  actual.was_autocorrected == expected.was_autocorrected && actual.confidence == expected.confidence,
+                  "Zero-budget decision matches unloaded engine: " + probe.second);
+        }
+    }
+
     // 10. Latency benchmark
     {
         const std::vector<std::pair<std::string, std::string>> bench = {
@@ -308,6 +426,24 @@ int main(int argc, char** argv) {
         check(avg_ms < (has_lm ? 60.0 : 15.0), "Latency within real-time budget");
     }
 
+    for (const std::string raw : {"Été", "E\u0301té", "Être", "ÀÉ", "A\u0300E\u0301", "œ", "É", "E\u0301"}) {
+        const auto decision = eng.decideOnCommit(0, raw, {}, "je vais ");
+        check(!decision.was_autocorrected && decision.raw_text == raw && decision.commit_text == raw,
+              "Keep accented capitals, exact spelling and single letters");
+    }
+    for (const auto& probe : std::vector<std::pair<std::string, std::string>>{
+             {"Écrirw", "Écrire"}, {"E\u0301crirw", "Écrire"}, {"Œuvrw", "Œuvre"}}) {
+        const auto decision = eng.decideOnCommit(0, probe.first, {}, "");
+        const auto live = eng.suggestWhileTyping(0, probe.first, {}, "");
+        check(decision.was_autocorrected && decision.raw_text == probe.first &&
+              decision.commit_text == probe.second && !live.empty() && live.front() == probe.second,
+              "Preserve initial capital in live suggestions and corrections");
+    }
+
+    if (g_failed) {
+        std::cerr << g_failed << " FAILED, " << g_passed << " PASSED\n";
+        return 1;
+    }
     std::cout << "ALL " << g_passed << " ENGINE TESTS PASSED!\n";
     return 0;
 }

@@ -48,7 +48,9 @@ object InputFieldPolicy {
     fun supportsAutocorrect(mode: InputMode, info: EditorInfo?): Boolean {
         if (mode != InputMode.TEXT) return false
         if (PrivacyGuard.isPasswordField(info)) return false
-        val inputType = info?.inputType ?: return true
+        val inputType = info?.inputType ?: return false
+        if ((inputType and InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT ||
+            (inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) return false
         val variation = inputType and InputType.TYPE_MASK_VARIATION
         if (variation == InputType.TYPE_TEXT_VARIATION_FILTER) return false
         return true

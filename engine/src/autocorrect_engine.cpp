@@ -1,12 +1,91 @@
 #include "autocorrect_engine.h"
+#include "normalization.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <unicode/uchar.h>
+#include <unicode/utf8.h>
 
 namespace monolith {
+
+namespace {
+
+struct WordShape {
+    int32_t length = 0;
+    bool capitalized = false;
+    bool protected_word = false;
+
+    explicit WordShape(const std::string& raw) {
+        const auto normalized = normalizeNfc(raw);
+        if (normalized.size() > INT32_MAX) {
+            protected_word = true;
+            return;
+        }
+        protected_word = normalized.find_first_of("<>_/\\@.:#$-+") != std::string::npos;
+        const auto bytes = static_cast<int32_t>(normalized.size());
+        int32_t capitals = 0;
+        for (int32_t offset = 0; offset < bytes;) {
+            UChar32 code;
+            U8_NEXT(normalized.data(), offset, bytes, code);
+            if (code < 0 || u_isdigit(code)) protected_word = true;
+            if (u_isupper(code) || u_istitle(code)) {
+                if (length == 0) capitalized = true;
+                ++capitals;
+            }
+            ++length;
+        }
+        if (length <= 1 || capitals >= 2) protected_word = true;
+    }
+
+    std::string matchCasing(const std::string& candidate) const {
+        if (!capitalized || candidate.empty() || candidate.size() > INT32_MAX) return candidate;
+        int32_t offset = 0;
+        UChar32 initial;
+        U8_NEXT(candidate.data(), offset, static_cast<int32_t>(candidate.size()), initial);
+        if (initial < 0) return candidate;
+        const auto upper = u_toupper(initial);
+        if (upper == initial) return candidate;
+        char buffer[U8_MAX_LENGTH];
+        int32_t written = 0;
+        U8_APPEND_UNSAFE(buffer, written, upper);
+        return std::string(buffer, written) + candidate.substr(offset);
+    }
+};
+
+struct Elision {
+    std::string prefix;
+    std::string stem;
+    std::vector<TouchPoint> touches;
+};
+
+std::optional<Elision> splitElision(const Lexicon& lexicon, const std::string& raw,
+                                    const std::vector<TouchPoint>& touches) {
+    const auto position = std::min(raw.find('\''), raw.find("’"));
+    if (position == 0 || position > 6) return std::nullopt;
+    const auto start = position + (raw[position] == '\'' ? 1 : 3);
+    if (start >= raw.size() || lexicon.isExactWord(raw)) return std::nullopt;
+    const auto prefix = Lexicon::toLowerUtf8(raw.substr(0, position));
+    if (prefix != "l" && prefix != "d" && prefix != "n" && prefix != "j" && prefix != "m" &&
+        prefix != "t" && prefix != "s" && prefix != "c" && prefix != "qu" && prefix != "jusqu" &&
+        prefix != "lorsqu" && prefix != "puisqu") return std::nullopt;
+    Elision result{raw.substr(0, start), raw.substr(start), {}};
+    if (touches.empty()) return result;
+    const auto folded = Lexicon::foldAscii(result.stem);
+    if (touches.size() != folded.size() && touches.size() != position + 1 + folded.size()) return result;
+    const auto first = touches.end() - static_cast<ptrdiff_t>(folded.size());
+    if (std::equal(first, touches.end(), folded.begin(), [](const TouchPoint& point, char key) {
+            return point.key == key;
+        })) {
+        result.touches.assign(first, touches.end());
+    }
+    return result;
+}
+
+}
 
 AutocorrectEngine::AutocorrectEngine() = default;
 
@@ -57,48 +136,6 @@ std::string AutocorrectEngine::exportSpatialCalibration(int display_id) const {
 
 void AutocorrectEngine::addPersonalWord(const std::string& word) {
     lexicon_.addPersonalWord(word);
-}
-
-bool AutocorrectEngine::shouldNeverAutocorrect(const std::string& raw) {
-    if (raw.size() <= 1) return true;
-    int upper_count = 0;
-    int alpha_count = 0;
-    for (unsigned char c : raw) {
-        if (std::isdigit(c) || c == '_' || c == '/' || c == '\\' || c == '@' ||
-            c == '.' || c == ':' || c == '#' || c == '$' || c == '-' || c == '+') {
-            return true;
-        }
-        if (c >= 'A' && c <= 'Z') {
-            ++upper_count;
-            ++alpha_count;
-        } else if ((c >= 'a' && c <= 'z') || c >= 0xC0) {
-            ++alpha_count;
-        }
-    }
-    if (alpha_count >= 2 && upper_count == alpha_count) return true;
-    if (raw.size() >= 3 && upper_count >= 2) return true;
-    return false;
-}
-
-std::string AutocorrectEngine::matchCasing(const std::string& raw_typed, const std::string& candidate) {
-    if (raw_typed.empty() || candidate.empty()) return candidate;
-    if (candidate[0] >= 'A' && candidate[0] <= 'Z') return candidate;
-
-    unsigned char c0 = static_cast<unsigned char>(raw_typed[0]);
-    if (c0 >= 'A' && c0 <= 'Z') {
-        std::string out = candidate;
-        unsigned char k0 = static_cast<unsigned char>(out[0]);
-        if (k0 >= 'a' && k0 <= 'z') {
-            out[0] = static_cast<char>(k0 - 'a' + 'A');
-        } else if (out.size() >= 2 && static_cast<unsigned char>(out[0]) == 0xC3) {
-            unsigned char b1 = static_cast<unsigned char>(out[1]);
-            if (b1 >= 0xA0 && b1 <= 0xBE && b1 != 0xB7) {
-                out[1] = static_cast<char>(b1 - 0x20);
-            }
-        }
-        return out;
-    }
-    return candidate;
 }
 
 void AutocorrectEngine::updateLanguageAffinity(const std::string& context_before) {
@@ -165,53 +202,38 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
         out.push_back(raw_typed);
         return out;
     }
+    const WordShape shape(raw_typed);
     if (raw_low == "ca" && fr_affinity_ >= -0.15f) {
-        out.push_back(matchCasing(raw_typed, "ça"));
+        out.push_back(shape.matchCasing("ça"));
     }
 
-    // French elision prefix handling (l', d', n', j', m', t', s', c', qu', jusqu', lorsqu', puisqu')
-    {
-        auto apos = raw_typed.find('\'');
-        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
-            !lexicon_.isExactWord(raw_typed)) {
-            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
-            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
-                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
-                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
-                std::string orig_pfx = raw_typed.substr(0, apos + 1);
-                std::string stem = raw_typed.substr(apos + 1);
-                std::vector<TouchPoint> stem_touches;
-                if (touches.size() == raw_typed.size()) {
-                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
-                }
-                auto stem_sugs = suggestWhileTyping(display_id, stem, stem_touches, context_before + " de ");
-                for (const auto& s : stem_sugs) {
-                    std::string full = orig_pfx + s;
-                    if (std::find(out.begin(), out.end(), full) == out.end()) {
-                        out.push_back(std::move(full));
-                        if (out.size() >= 3) break;
-                    }
-                }
-                if (!out.empty()) return out;
+    if (auto part = splitElision(lexicon_, raw_typed, touches)) {
+        auto suggestions = suggestWhileTyping(display_id, part->stem, part->touches, context_before + " de ");
+        for (const auto& suggestion : suggestions) {
+            std::string full = part->prefix + suggestion;
+            if (std::find(out.begin(), out.end(), full) == out.end()) {
+                out.push_back(std::move(full));
+                if (out.size() >= 3) break;
             }
         }
+        if (!out.empty()) return out;
     }
 
     const auto& sp = spatialFor(display_id);
     auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 6);
 
     for (const auto& c : cands) {
-        std::string w = matchCasing(raw_typed, c.word);
+        std::string w = shape.matchCasing(c.word);
         if (std::find(out.begin(), out.end(), w) == out.end()) {
             out.push_back(std::move(w));
             if (out.size() >= 3) break;
         }
     }
 
-    if (out.size() < 3 && raw_typed.size() >= 2) {
+    if (out.size() < 3 && shape.length >= 2) {
         auto prefs = lexicon_.prefixCompletions(raw_typed, fr_affinity_, 3);
         for (const auto& p : prefs) {
-            std::string w = matchCasing(raw_typed, p.word);
+            std::string w = shape.matchCasing(p.word);
             if (std::find(out.begin(), out.end(), w) == out.end()) {
                 out.push_back(std::move(w));
                 if (out.size() >= 3) break;
@@ -246,6 +268,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
+    uint8_t raw_flags = 0;
+    float raw_unigram = -15.0f;
+    const bool raw_is_exact = lexicon_.isExactWord(raw_typed, &raw_flags, &raw_unigram);
+    if (raw_is_exact && (raw_flags & kLangPersonal)) {
+        dec.suggestions.push_back(raw_typed);
+        return dec;
+    }
+
     // Helper to extract the last word before cursor (lowercased, trailing punctuation stripped)
     auto lastContextWord = [&]() -> std::string {
         int i = static_cast<int>(context_before.size()) - 1;
@@ -268,7 +298,6 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return Lexicon::toLowerUtf8(context_before.substr(static_cast<size_t>(i + 1), static_cast<size_t>(end - (i + 1))));
     };
 
-    // 1. Standalone 1-letter contextual inference BEFORE shouldNeverAutocorrect()
     //    - English "i" -> "I" when in EN context
     //    - French "a"/"A" -> "à"/"À" when in FR context and NOT the verb "avoir" ("il a", "elle a", "on a", "il y a", "ça a")
     if (raw_typed == "i" && fr_affinity_ < 0.15f) {
@@ -321,7 +350,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
 
         bool should_accent_a = false;
         if (reranker_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
-            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms);
+            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms,
+                                                    &dec.score_outcome);
             if (scores.size() == 2 && scores[1] > scores[0] + 0.35f) {
                 should_accent_a = true;
             }
@@ -352,38 +382,23 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    if (shouldNeverAutocorrect(raw_typed)) {
+    const WordShape shape(raw_typed);
+    if (shape.protected_word) {
         dec.suggestions.push_back(raw_typed);
         return dec;
     }
 
-    // French elision prefix handling: split "j'espere" -> "j'" + "espere", "l'interfsce" -> "l'" + "interfsce"
-    {
-        auto apos = raw_typed.find('\'');
-        if (apos != std::string::npos && apos >= 1 && apos <= 6 && apos + 2 <= raw_typed.size() &&
-            !lexicon_.isExactWord(raw_typed)) {
-            std::string pfx_low = Lexicon::toLowerUtf8(raw_typed.substr(0, apos + 1));
-            if (pfx_low == "l'" || pfx_low == "d'" || pfx_low == "n'" || pfx_low == "j'" ||
-                pfx_low == "m'" || pfx_low == "t'" || pfx_low == "s'" || pfx_low == "c'" ||
-                pfx_low == "qu'" || pfx_low == "jusqu'" || pfx_low == "lorsqu'" || pfx_low == "puisqu'") {
-                std::string orig_pfx = raw_typed.substr(0, apos + 1);
-                std::string stem = raw_typed.substr(apos + 1);
-                std::vector<TouchPoint> stem_touches;
-                if (touches.size() == raw_typed.size()) {
-                    stem_touches.assign(touches.begin() + static_cast<ptrdiff_t>(apos + 1), touches.end());
-                }
-                // Bias context toward French since an explicit French elision prefix was typed
-                CommitDecision sub = decideOnCommit(display_id, stem, stem_touches, context_before + " de ");
-                dec.commit_text = orig_pfx + sub.commit_text;
-                dec.was_autocorrected = sub.was_autocorrected;
-                dec.is_accent_only = sub.is_accent_only;
-                dec.confidence = sub.confidence;
-                for (const auto& s : sub.suggestions) {
-                    dec.suggestions.push_back(orig_pfx + s);
-                }
-                return dec;
-            }
+    if (auto part = splitElision(lexicon_, raw_typed, touches)) {
+        auto sub = decideOnCommit(display_id, part->stem, part->touches, context_before + part->prefix);
+        dec.score_outcome = sub.score_outcome;
+        dec.commit_text = part->prefix + sub.commit_text;
+        dec.was_autocorrected = sub.was_autocorrected;
+        dec.is_accent_only = sub.is_accent_only;
+        dec.confidence = sub.confidence;
+        for (const auto& suggestion : sub.suggestions) {
+            dec.suggestions.push_back(part->prefix + suggestion);
         }
+        return dec;
     }
 
     const auto& sp = spatialFor(display_id);
@@ -393,17 +408,19 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         return dec;
     }
 
-    uint8_t raw_flags = 0;
-    float raw_unigram = -15.0f;
-    const bool raw_is_exact = lexicon_.isExactWord(raw_typed, &raw_flags, &raw_unigram);
-
-    // Optional on-device bilingual Transformer reranking
-    if (reranker_.isLoaded()) {
+    const bool has_raw = std::any_of(cands.begin(), cands.end(), [](const Candidate& candidate) {
+        return candidate.is_exact_raw;
+    });
+    if (raw_is_exact && !has_raw) return dec;
+    bool scored = false;
+    if (reranker_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
+        Lexicon::foldAscii(raw_typed).size() > 2) {
         std::vector<std::string> cand_words;
         cand_words.reserve(cands.size());
-        for (const auto& c : cands) cand_words.push_back(matchCasing(raw_typed, c.word));
-        auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms);
+        for (const auto& c : cands) cand_words.push_back(shape.matchCasing(c.word));
+        auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &dec.score_outcome);
         if (lm_scores.size() == cands.size()) {
+            scored = true;
             for (size_t i = 0; i < cands.size(); ++i) {
                 cands[i].lm_logp = lm_scores[i];
                 cands[i].total_score =
@@ -419,7 +436,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     }
 
     for (const auto& c : cands) {
-        std::string w = matchCasing(raw_typed, c.word);
+        std::string w = shape.matchCasing(c.word);
         if (std::find(dec.suggestions.begin(), dec.suggestions.end(), w) == dec.suggestions.end()) {
             dec.suggestions.push_back(std::move(w));
             if (dec.suggestions.size() >= 3) break;
@@ -454,8 +471,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     }
 
     const Candidate& best = cands[best_idx];
-    std::string best_cased = matchCasing(raw_typed, best.word);
-    if (Lexicon::toLowerUtf8(best_cased) == raw_lower && best_cased == raw_typed) {
+    std::string best_cased = shape.matchCasing(best.word);
+    if (normalizeNfc(best_cased) == normalizeNfc(raw_typed)) {
         dec.commit_text = raw_typed;
         dec.was_autocorrected = false;
         dec.confidence = 1.0f;
@@ -478,7 +495,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 (best.word.find("\xC3\x87") != std::string::npos) ||  // Ç
                 (best.word.find("\xC3\xA0") != std::string::npos) ||  // à
                 (best.word.find("\xC3\x80") != std::string::npos);    // À
-            if (reranker_.isLoaded() && margin >= 1.2f) {
+            if (scored && margin >= 1.2f) {
                 allow_replace = true;
             } else if (raw_lower == "ca" && best.word == "ça" && fr_affinity_ >= -0.15f) {
                 allow_replace = true;
@@ -487,8 +504,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 allow_replace = true;
             } else if (best_is_fr && fr_affinity_ > 0.05f &&
                        !(raw_flags & (kLangPersonal | kLangTech)) &&
-                       ((has_cedilla_or_grave_a && raw_typed.size() >= 3) ||
-                        (raw_typed.size() >= 4 && (raw_is_en_only || best.unigram_logp >= raw_unigram - 0.4f)))) {
+                       ((has_cedilla_or_grave_a && shape.length >= 3) ||
+                        (shape.length >= 4 && (raw_is_en_only || best.unigram_logp >= raw_unigram - 0.4f)))) {
                 // French context accent/cedilla restoration (e.g. "debut"->"début", "facade"->"façade", "francais"->"français", "recu"->"reçu", "deja"->"déjà")
                 allow_replace = true;
             }
@@ -518,7 +535,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         if (raw_flags & (kLangPersonal | kLangTech)) {
             return dec;
         }
-        if (raw_typed.size() <= 2) {
+        if (shape.length <= 2) {
             return dec;
         }
         float raw_score = -1e9f;
@@ -526,7 +543,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             if (c.is_exact_raw) { raw_score = c.total_score; break; }
         }
         float gap = best.total_score - raw_score;
-        if (reranker_.isLoaded()) {
+        if (scored) {
             if (best.edit_distance == 1 && gap >= cfg_.valid_word_min_lm_gap && best.spatial_logp > -3.2f) {
                 dec.commit_text = best_cased;
                 dec.was_autocorrected = true;
@@ -550,7 +567,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     }
 
     // Case 3: Genuine OOV typo (including clear 2-letter typos like "ui" -> "oui"/"un", "jr" -> "je")
-    if (raw_typed.size() == 2) {
+    if (shape.length == 2) {
         bool tight_spatial = (best.edit_distance == 1 && best.spatial_logp > -4.6f);
         bool very_common = (best.unigram_logp > -8.6f);
         if (tight_spatial && very_common) {
@@ -558,14 +575,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             dec.was_autocorrected = true;
             dec.confidence = std::clamp(0.84f + 0.05f * best.spatial_logp, 0.55f, 0.94f);
         }
-    } else if (raw_typed.size() >= 3) {
+    } else if (shape.length >= 3) {
         bool plausible_spatial =
             (best.edit_distance == 1 && best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1) ||
-            (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && raw_typed.size() >= 4 &&
+            (cfg_.allow_ed2_autocorrect && best.edit_distance == 2 && shape.length >= 4 &&
              best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2);
         float min_freq = (best.edit_distance == 1)
             ? -15.2f
-            : (raw_typed.size() == 4 ? -11.5f : -13.5f);
+            : (shape.length == 4 ? -11.5f : -13.5f);
         bool common_enough = (best.unigram_logp > min_freq) || ((best.flags & kLangPersonal) != 0);
         if (plausible_spatial && common_enough) {
             dec.commit_text = best_cased;
@@ -607,7 +624,7 @@ void AutocorrectEngine::recordRevertedCorrection(
     const std::string& raw_typed,
     const std::string& rejected_correction) {
     (void)rejected_correction;
-    if (raw_typed.size() >= 2 && !shouldNeverAutocorrect(raw_typed)) {
+    if (!WordShape(raw_typed).protected_word) {
         lexicon_.addPersonalWord(raw_typed, -5.2f);
     }
 }

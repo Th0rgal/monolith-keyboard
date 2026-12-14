@@ -1,21 +1,26 @@
 #include "llama_reranker.h"
+#include "normalization.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 #ifdef MONOLITH_WITH_LLAMA
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#include "llama.h"
+#include "llama_tokenization.h"
 #endif
 
 namespace monolith {
 
+constexpr size_t kMaxCandidates = 12;
+
 struct LlamaReranker::Impl {
     std::mutex mu;
-    bool loaded = false;
+    std::atomic<int> profile{0};
 #ifdef MONOLITH_WITH_LLAMA
     llama_model* model = nullptr;
     llama_context* ctx = nullptr;
@@ -33,12 +38,21 @@ LlamaReranker::~LlamaReranker() {
 }
 
 bool LlamaReranker::isLoaded() const {
-    return impl_ && impl_->loaded;
+    return tokenizerProfile() != 0;
+}
+
+int LlamaReranker::tokenizerProfile() const {
+    return impl_->profile.load();
 }
 
 void LlamaReranker::unload() {
     if (!impl_) return;
     std::lock_guard<std::mutex> lock(impl_->mu);
+    unloadLocked();
+}
+
+void LlamaReranker::unloadLocked() {
+    impl_->profile = 0;
 #ifdef MONOLITH_WITH_LLAMA
     if (impl_->ctx) {
         llama_free(impl_->ctx);
@@ -51,20 +65,22 @@ void LlamaReranker::unload() {
     impl_->vocab = nullptr;
     impl_->cached_prefix_tokens.clear();
 #endif
-    impl_->loaded = false;
 }
 
 bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n_ctx) {
-    unload();
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    unloadLocked();
 #ifndef MONOLITH_WITH_LLAMA
     (void)gguf_path;
     (void)n_threads;
     (void)n_ctx;
     return false;
 #else
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    llama_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
-    llama_backend_init();
+    static std::once_flag initialized;
+    std::call_once(initialized, [] {
+        llama_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
+        llama_backend_init();
+    });
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 0;  // Fast ARM64 NEON/dotprod CPU for 33M param model (~3-8 ms)
@@ -73,10 +89,29 @@ bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n
     if (!impl_->model) return false;
 
     impl_->vocab = llama_model_get_vocab(impl_->model);
+    char architecture[32] = {};
+    if (llama_model_meta_val_str(impl_->model, "general.architecture", architecture, sizeof(architecture)) != 5 ||
+        std::string(architecture) != "llama" || llama_model_n_layer(impl_->model) != 8 ||
+        llama_model_n_embd(impl_->model) != 512 || !impl_->vocab || llama_vocab_n_tokens(impl_->vocab) != 16384 ||
+        llama_vocab_bos(impl_->vocab) != 1 || llama_vocab_eos(impl_->vocab) != 2 ||
+        llama_vocab_get_add_eos(impl_->vocab)) {
+        unloadLocked();
+        return false;
+    }
+    const auto probe = tokenizeText(impl_->vocab, "je suis ici keyboard café", true);
+    const bool version_one = probe == std::vector<llama_token>{1, 1422, 1487, 2258, 15233, 10583};
+    const bool version_two = probe == std::vector<llama_token>{1, 1411, 1443, 2255, 15418, 10535};
+    if ((!version_one && !version_two) ||
+        tokenizeText(impl_->vocab, "<s>", false) != std::vector<llama_token>{31, 86, 33}) {
+        unloadLocked();
+        return false;
+    }
     impl_->n_ctx = std::clamp(n_ctx, 64, 256);
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = static_cast<uint32_t>(impl_->n_ctx);
+    cparams.kv_unified = true;
+    cparams.n_seq_max = kMaxCandidates + 1;
+    cparams.n_ctx = static_cast<uint32_t>(impl_->n_ctx * 2);
     cparams.n_batch = static_cast<uint32_t>(impl_->n_ctx);
     cparams.n_ubatch = static_cast<uint32_t>(impl_->n_ctx);
     cparams.n_threads = std::clamp(n_threads, 1, 6);
@@ -84,35 +119,35 @@ bool LlamaReranker::loadModel(const std::string& gguf_path, int n_threads, int n
 
     impl_->ctx = llama_init_from_model(impl_->model, cparams);
     if (!impl_->ctx) {
-        llama_model_free(impl_->model);
-        impl_->model = nullptr;
+        unloadLocked();
         return false;
     }
-    impl_->loaded = true;
+    impl_->profile = version_one ? 1 : 2;
     return true;
 #endif
 }
 
 #ifdef MONOLITH_WITH_LLAMA
-namespace {
-
-std::vector<llama_token> tokenizeText(const llama_vocab* vocab, const std::string& text, bool add_bos) {
+std::vector<llama_token> tokenizeText(const llama_vocab* vocab, const std::string& input, bool add_bos) {
+    const auto text = normalizeNfc(input);
     int32_t cap = static_cast<int32_t>(text.size()) + 8;
     std::vector<llama_token> toks(cap);
     int32_t n = llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()),
-                               toks.data(), cap, add_bos, /*special=*/false);
+                               toks.data(), cap, false, false);
     if (n < 0) {
         toks.resize(static_cast<size_t>(-n));
         n = llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()),
-                           toks.data(), static_cast<int32_t>(toks.size()), add_bos, false);
+                           toks.data(), static_cast<int32_t>(toks.size()), false, false);
     }
     if (n < 0) return {};
     toks.resize(static_cast<size_t>(n));
+    if (add_bos) toks.insert(toks.begin(), llama_vocab_bos(vocab));
     return toks;
 }
 
-float logSoftmaxAt(const float* logits, int n_vocab, llama_token target) {
-    if (!logits || target < 0 || target >= n_vocab) return -18.0f;
+namespace {
+
+double logNormalizer(const float* logits, int n_vocab) {
     float max_v = logits[0];
     for (int i = 1; i < n_vocab; ++i) {
         if (logits[i] > max_v) max_v = logits[i];
@@ -121,8 +156,7 @@ float logSoftmaxAt(const float* logits, int n_vocab, llama_token target) {
     for (int i = 0; i < n_vocab; ++i) {
         sum_exp += std::exp(static_cast<double>(logits[i] - max_v));
     }
-    double lse = static_cast<double>(max_v) + std::log(sum_exp);
-    return static_cast<float>(static_cast<double>(logits[target]) - lse);
+    return static_cast<double>(max_v) + std::log(sum_exp);
 }
 
 // Ensure prefix tokens are evaluated in KV cache seq 0 (reusing longest common prefix).
@@ -139,7 +173,11 @@ bool ensurePrefixEvaluated(llama_context* ctx,
     }
 
     auto* mem = llama_get_memory(ctx);
-    llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1);
+    if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1)) {
+        llama_memory_clear(mem, true);
+        cached.clear();
+        return false;
+    }
 
     size_t to_eval = prefix.size() - common;
     if (to_eval > 0) {
@@ -155,6 +193,7 @@ bool ensurePrefixEvaluated(llama_context* ctx,
         int rc = llama_decode(ctx, batch);
         llama_batch_free(batch);
         if (rc != 0) {
+            llama_memory_clear(mem, true);
             cached.clear();
             return false;
         }
@@ -169,16 +208,27 @@ bool ensurePrefixEvaluated(llama_context* ctx,
 std::vector<float> LlamaReranker::scoreCandidates(
     const std::string& context_prefix,
     const std::vector<std::string>& candidates,
-    int max_budget_ms) {
+    int max_budget_ms,
+    ScoreOutcome* outcome) {
+    if (outcome) *outcome = ScoreOutcome::Failed;
+    if (max_budget_ms <= 0) {
+        if (outcome) *outcome = ScoreOutcome::Disabled;
+        return {};
+    }
 #ifndef MONOLITH_WITH_LLAMA
     (void)context_prefix;
     (void)candidates;
-    (void)max_budget_ms;
     return {};
 #else
-    if (!impl_ || !impl_->loaded || candidates.empty()) return {};
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    auto t_start = std::chrono::steady_clock::now();
+    if (candidates.empty() || candidates.size() > kMaxCandidates) return {};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_budget_ms);
+    const auto expired = [&] {
+        if (std::chrono::steady_clock::now() < deadline) return false;
+        if (outcome) *outcome = ScoreOutcome::Deadline;
+        return true;
+    };
+    std::unique_lock<std::mutex> lock(impl_->mu, std::try_to_lock);
+    if (!lock || !isLoaded()) return {};
 
     // GPT-2 ByteLevel BPE attaches spaces to the START of words ("Ġword").
     // Strip trailing space from context_prefix and prepend a single space to each candidate
@@ -213,64 +263,62 @@ std::vector<float> LlamaReranker::scoreCandidates(
     const int n_vocab = llama_vocab_n_tokens(impl_->vocab);
     const float* base_logits = llama_get_logits_ith(impl_->ctx, -1);
     if (!base_logits) return {};
+    const double base_normalizer = logNormalizer(base_logits, n_vocab);
 
-    // Copy base log-softmax once so multi-token candidates don't overwrite base_logits
-    std::vector<float> base_lprobs(static_cast<size_t>(n_vocab));
-    {
-        float max_v = base_logits[0];
-        for (int i = 1; i < n_vocab; ++i) max_v = std::max(max_v, base_logits[i]);
-        double sum_exp = 0.0;
-        for (int i = 0; i < n_vocab; ++i) sum_exp += std::exp(static_cast<double>(base_logits[i] - max_v));
-        double lse = static_cast<double>(max_v) + std::log(sum_exp);
-        for (int i = 0; i < n_vocab; ++i) {
-            base_lprobs[i] = static_cast<float>(static_cast<double>(base_logits[i]) - lse);
-        }
-    }
-
+    std::vector<std::vector<llama_token>> branches;
+    std::vector<float> scores;
+    branches.reserve(candidates.size());
+    scores.reserve(candidates.size());
     const bool prepend_space = !trimmed_ctx.empty() && (had_trailing_space || trimmed_ctx.back() != '\'');
-    std::vector<float> scores(candidates.size(), -18.0f);
-    auto* mem = llama_get_memory(impl_->ctx);
-    const llama_pos base_pos = static_cast<llama_pos>(prefix.size());
-
-    for (size_t ci = 0; ci < candidates.size(); ++ci) {
-        std::string piece = prepend_space ? (" " + candidates[ci]) : candidates[ci];
-        auto ctoks = tokenizeText(impl_->vocab, piece, /*add_bos=*/false);
-        if (ctoks.empty()) continue;
-
-        float lp = (ctoks[0] >= 0 && ctoks[0] < n_vocab) ? base_lprobs[ctoks[0]] : -18.0f;
-
-        if (ctoks.size() > 1) {
-            auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::steady_clock::now() - t_start)
-                                  .count();
-            if (elapsed_ms < max_budget_ms) {
-                // Score remaining subword tokens on top of cached prefix, then pop them from KV cache
-                size_t steps = std::min<size_t>(ctoks.size() - 1, 6);
-                llama_batch batch = llama_batch_init(static_cast<int32_t>(steps), 0, 1);
-                for (size_t j = 0; j < steps; ++j) {
-                    batch.token[j] = ctoks[j];
-                    batch.pos[j] = base_pos + static_cast<llama_pos>(j);
-                    batch.n_seq_id[j] = 1;
-                    batch.seq_id[j][0] = 0;
-                    batch.logits[j] = 1;
-                }
-                batch.n_tokens = static_cast<int32_t>(steps);
-                if (llama_decode(impl_->ctx, batch) == 0) {
-                    for (size_t j = 0; j < steps; ++j) {
-                        const float* l = llama_get_logits_ith(impl_->ctx, static_cast<int32_t>(j));
-                        lp += logSoftmaxAt(l, n_vocab, ctoks[j + 1]);
-                    }
-                }
-                llama_batch_free(batch);
-                llama_memory_seq_rm(mem, 0, base_pos, -1);
-            } else {
-                // Out of latency budget: light penalty per unscored subword
-                lp -= 1.8f * static_cast<float>(ctoks.size() - 1);
+    int32_t tail_count = 0;
+    for (const auto& candidate : candidates) {
+        if (candidate.empty()) return {};
+        auto tokens = tokenizeText(impl_->vocab, prepend_space ? " " + candidate : candidate, false);
+        if (tokens.empty() || tokens.size() - 1 + prefix.size() > static_cast<size_t>(impl_->n_ctx)) return {};
+        tail_count += static_cast<int32_t>(tokens.size() - 1);
+        if (tokens.front() < 0 || tokens.front() >= n_vocab) return {};
+        scores.push_back(static_cast<float>(base_logits[tokens.front()] - base_normalizer));
+        branches.push_back(std::move(tokens));
+    }
+    if (tail_count > impl_->n_ctx || expired()) return {};
+    if (tail_count > 0) {
+        auto* memory = llama_get_memory(impl_->ctx);
+        llama_batch batch = llama_batch_init(tail_count, 0, 1);
+        batch.n_tokens = 0;
+        for (size_t branch = 0; branch < branches.size(); ++branch) {
+            const auto& tokens = branches[branch];
+            if (tokens.size() == 1) continue;
+            const auto sequence = static_cast<llama_seq_id>(branch + 1);
+            llama_memory_seq_cp(memory, 0, sequence, 0, -1);
+            for (size_t index = 0; index + 1 < tokens.size(); ++index) {
+                const int32_t slot = batch.n_tokens++;
+                batch.token[slot] = tokens[index];
+                batch.pos[slot] = static_cast<llama_pos>(prefix.size() + index);
+                batch.n_seq_id[slot] = 1;
+                batch.seq_id[slot][0] = sequence;
+                batch.logits[slot] = 1;
             }
         }
-        scores[ci] = lp;
+        const int status = llama_decode(impl_->ctx, batch);
+        llama_batch_free(batch);
+        llama_memory_seq_keep(memory, 0);
+        if (status != 0) {
+            llama_memory_clear(memory, true);
+            impl_->cached_prefix_tokens.clear();
+            return {};
+        }
+        int32_t slot = 0;
+        for (size_t branch = 0; branch < branches.size(); ++branch) {
+            for (size_t index = 1; index < branches[branch].size(); ++index) {
+                const auto* logits = llama_get_logits_ith(impl_->ctx, slot++);
+                const auto target = branches[branch][index];
+                if (!logits || target < 0 || target >= n_vocab) return {};
+                scores[branch] += static_cast<float>(logits[target] - logNormalizer(logits, n_vocab));
+            }
+        }
     }
-
+    if (expired() || !std::all_of(scores.begin(), scores.end(), [](float score) { return std::isfinite(score); })) return {};
+    if (outcome) *outcome = ScoreOutcome::Complete;
     return scores;
 #endif
 }
@@ -283,8 +331,8 @@ std::vector<std::pair<std::string, float>> LlamaReranker::predictNextWords(
     (void)top_k;
     return {};
 #else
-    if (!impl_ || !impl_->loaded) return {};
-    std::lock_guard<std::mutex> lock(impl_->mu);
+    std::unique_lock<std::mutex> lock(impl_->mu, std::try_to_lock);
+    if (!lock || !isLoaded() || top_k <= 0) return {};
 
     std::string ctx_str = context_prefix;
     while (!ctx_str.empty() && ctx_str.back() == ' ') {

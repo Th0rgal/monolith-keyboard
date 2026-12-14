@@ -6,6 +6,8 @@
 
 namespace monolith {
 
+enum class ScoreOutcome { Skipped, Disabled, Deadline, Failed, Complete };
+
 class LlamaReranker {
 public:
     LlamaReranker();
@@ -18,6 +20,7 @@ public:
     bool loadModel(const std::string& gguf_path, int n_threads = 4, int n_ctx = 128);
     void unload();
     bool isLoaded() const;
+    int tokenizerProfile() const;
 
     // Given preceding context (e.g. last ~24 words) and candidate words (without leading space),
     // returns log P_LM(candidate | context) for each candidate in the same order.
@@ -25,7 +28,8 @@ public:
     std::vector<float> scoreCandidates(
         const std::string& context_prefix,
         const std::vector<std::string>& candidates,
-        int max_budget_ms = 25);
+        int max_budget_ms = 25,
+        ScoreOutcome* outcome = nullptr);
 
     // Predict top-k next words after context_prefix (for post-spacebar QuickType bar).
     std::vector<std::pair<std::string, float>> predictNextWords(
@@ -33,6 +37,7 @@ public:
         int top_k = 3);
 
 private:
+    void unloadLocked();
     struct Impl;
     Impl* impl_ = nullptr;
 };

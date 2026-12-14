@@ -1,0 +1,13 @@
+JUnit version 4.13.2
+.....................E..
+Time: 0.025
+There was 1 failure:
+1) changesAfterRegionCancelBeforeWriting(md.th0rgal.monolithkeyboard.ime.EditBoundaryTest)
+java.lang.AssertionError
+	at org.junit.Assert.fail(Assert.java:87)
+	at org.junit.Assert.assertTrue(Assert.java:42)
+	at org.junit.Assert.assertFalse(Assert.java:65)
+	at org.junit.Assert.assertFalse(Assert.java:75)
+	at md.th0rgal.monolithkeyboard.ime.EditBoundaryTest.changesAfterRegionCancelBeforeWriting(EditBoundaryTest.kt:113)
+FAILURES!!!
+Tests run: 23,  Failures: 1

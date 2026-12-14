@@ -1,0 +1,23 @@
+monolith-bilingual-fr-en-q8_0.gguf: OK
+monolith-bilingual-fr-en-q4_k_m.gguf: OK
+monolith-fr-en-34m-v2-f16.gguf: OK
+monolith-fr-en-34m-v2-q4_k_m.gguf: OK
+monolith-fr-en-34m-v2-q8_0.gguf: OK
+suite-lex.log exit 0
+[PASS] Latency within real-time budget
+ALL 62 ENGINE TESTS PASSED!
+suite-monolith-bilingual-fr-en-q4_k_m.gguf.log exit 0
+[PASS] Latency within real-time budget
+ALL 80 ENGINE TESTS PASSED!
+suite-monolith-bilingual-fr-en-q8_0.gguf.log exit 0
+[PASS] Latency within real-time budget
+ALL 80 ENGINE TESTS PASSED!
+suite-monolith-fr-en-34m-v2-f16.gguf.log exit 0
+[PASS] Latency within real-time budget
+ALL 80 ENGINE TESTS PASSED!
+suite-monolith-fr-en-34m-v2-q4_k_m.gguf.log exit 0
+[PASS] Latency within real-time budget
+ALL 80 ENGINE TESTS PASSED!
+suite-monolith-fr-en-34m-v2-q8_0.gguf.log exit 0
+[PASS] Latency within real-time budget
+ALL 80 ENGINE TESTS PASSED!

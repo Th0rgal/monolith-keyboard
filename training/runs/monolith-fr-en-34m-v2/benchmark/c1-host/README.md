@@ -1,0 +1,19 @@
+# C1 host preparation — not a promotion candidate
+
+2026-12-13. Stacked on C0 `08f17c06bb3039932af2bc89f24f6bbefefab511` without changing that branch. Owner: Monolith C1. Spark ARM64 CPU only, synthetic fixtures only. No APK, phone access, model update or deployment. Rollback here is discarding this branch; Android rollback has not been rehearsed.
+
+## Replay
+
+Use the C0 toolchain, GGUF hashes, b7406 and CPU set 5-8, plus ICU development headers (host ICU 74.2) and a Linux JDK 21. From the parent benchmark directory run `BENCH_CPUS=5-8 bash reproduce.sh` for a new build, or copy its scripts, bench.cpp and measure.py into an isolated copy of the C0 conversion workspace pointing at this checkout and run `bash tests.sh && bash bench.sh`. Export `BENCH_CPUS=5-8` for the latter and subsequent commands. Set `JAVA_HOME` to the JDK and run `bash jni_smoke.sh`. Run `py/bin/python thread_sweep.py ../monolith-keyboard/android/app/src/main/assets/monolith_lexicon.bin` there. For a true no-llama build use `cmake -S engine -B build-host -DMONOLITH_BUILD_TESTS=ON -DMONOLITH_ENABLE_LLAMA=OFF` from the repo root, build and run `build-host/monolith_engine_test android/app/src/main/assets/monolith_lexicon.bin`. To reproduce the historical red baseline use the C0 revision, not this updated harness.
+
+`sha256sum -c SHA256SUMS` verifies this evidence. Six suites passed: 62/62 without weights (also 62/62 compiled without llama.cpp), 79/79 for each v1 Q4/Q8 and v2 F16/Q4/Q8. Java source-mode JNI smoke passed for each with `-Xcheck:jni` (OpenJDK 21.0.12.1, Ubuntu 21.0.3 headers). This does not exercise Kotlin, ART or the NDK. Tests are now fatal at the wrapper level after collecting the matrix.
+
+## Policy and results
+
+NFC is for lookup and scoring; never normalize the editor buffer to perform an identity edit. Treat reserved strings as text, not control tokens. The HF reference splits special tokens as ordinary input (`encode_special_tokens=True`); explicitly prepend exactly one BOS to context only, including for v1 whose GGUF lacks the auto-BOS setting. Both generations have distinct tokenizers; compatibility probes are not artifact authentication. Each v2 export matched 528 ordinary, 4 decomposed and 8 literal probes. The 12 HF ranking probes are sanity checks, not held-out evaluation.
+
+The 60 frozen cases use seed 907, one warmup and five measured permutations, not 300 independent cases. See `summary.txt` and archived rows. The primary replay used the original four-thread benchmark entry point; the later sweep adds a thread override, default four. V2 Q8 p50/p95/p99 was 4.718/6.804/32.894 ms vs C0 7.153/14.042/43.648. Keep 145/150 and next@3 65/300 unchanged; recovery **134/150 vs 135/150**. Five commits exceeded 22 ms. A late `emial` produced `e-mail` rather than `email`; do not change the label. V2 Q4 missed `clod` twice; v1 Q8 newly missed `pausse` and `garee` once each. These losses coincided with slow commits, not proof of their internal cause. V1 gained some `résmué` and `servre` fixes. `first-replay` is exploratory before the personal-word guard and extra fallback tests: v2 Q8 matched C0 there, but v1 Q4 missed `emial` and v2 Q4 missed `clod` once each.
+
+The three rotated thread blocks in `sweep.txt` measured v2 Q8 only. One and two threads each had zero commits over 22 ms in 900 trials; four had nine, with a lower median but one block at 47.577 ms p99. No phone thread policy inferred. Zero-budget decisions matched the unloaded engine on five probes per model. The deadline rejects incomplete results but cannot preempt a running decode.
+
+**Still blocked:** no-new-failures gate, complete protected-input and offset/undo checks, Android model status and lifecycle, Android build, on-device timing and rollback, C0 inventory and quorum. No checkpoint approval requested or implied.

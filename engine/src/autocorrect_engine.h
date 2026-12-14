@@ -59,6 +59,7 @@ struct SubtletyConfig {
 };
 
 struct CommitDecision {
+    ScoreOutcome score_outcome = ScoreOutcome::Skipped;
     std::string commit_text;
     std::string raw_text;
     bool was_autocorrected = false;
@@ -79,6 +80,7 @@ public:
 
     bool loadLanguageModel(const std::string& gguf_path, int n_threads = 4);
     bool isLanguageModelLoaded() const { return reranker_.isLoaded(); }
+    int tokenizerProfile() const { return reranker_.tokenizerProfile(); }
 
     bool loadSpatialCalibration(int display_id, const std::string& json_text);
     std::string exportSpatialCalibration(int display_id) const;
@@ -128,8 +130,6 @@ private:
     const SpatialModel& spatialFor(int display_id) const { return display_id == 1 ? spatial_d1_ : spatial_d0_; }
 
     void updateLanguageAffinity(const std::string& context_before);
-    static bool shouldNeverAutocorrect(const std::string& raw_typed);
-    static std::string matchCasing(const std::string& raw_typed, const std::string& candidate);
 };
 
 }  // namespace monolith
