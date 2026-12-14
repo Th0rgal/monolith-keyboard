@@ -23,10 +23,16 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.ime.HapticFeedback
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
-import md.th0rgal.monolithkeyboard.telemetry.SparkSyncWorker
+import md.th0rgal.monolithkeyboard.telemetry.LocalPersonalizationScheduler
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 import java.io.File
 
@@ -38,12 +44,15 @@ import java.io.File
  */
 class MainActivity : AppCompatActivity() {
 
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var telemetry: TypingTelemetryDb
     private lateinit var previewHaptics: HapticFeedback
     private lateinit var statsView: TextView
     private lateinit var modelStatusView: TextView
     private lateinit var recentView: TextView
     private lateinit var syncStatusView: TextView
+    private lateinit var telemetrySwitch: Switch
+    private lateinit var personalizeSwitch: Switch
     private lateinit var scratchpad: EditText
     private lateinit var doubleTapDetector: GestureDetector
     private lateinit var overlayStatusView: TextView
@@ -360,20 +369,22 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             telRow.addView(TextView(this@MainActivity).apply {
-                text = "Logger localement frappes & corrections (hors mdp/banques)"
+                text = "Opt-in : journaliser localement (hors mdp/banques/incognito)"
                 textSize = 13.5f
                 setTextColor(fg)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-            telRow.addView(Switch(this@MainActivity).apply {
-                isChecked = prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, true)
+            telemetrySwitch = Switch(this@MainActivity).apply {
+                isChecked = prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, false)
                 setOnCheckedChangeListener { _, checked ->
                     prefs.edit().putBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, checked).apply()
+                    telemetry.enabled = checked
                 }
-            })
+            }
+            telRow.addView(telemetrySwitch)
             addView(telRow)
 
-            addView(makeButton("Exporter logs JSONL (calibration / fine-tune)") {
+            addView(makeButton("Exporter logs JSONL locaux") {
                 val outDir = File(getExternalFilesDir(null) ?: filesDir, "telemetry_export")
                 val (tf, cf) = telemetry.exportToJsonl(outDir)
                 Toast.makeText(
@@ -385,7 +396,7 @@ class MainActivity : AppCompatActivity() {
             })
 
             addView(makeButton("Effacer les logs locaux") {
-                telemetry.wipeAll()
+                telemetry.wipeAllSync()
                 Toast.makeText(this@MainActivity, "Logs locaux effacés.", Toast.LENGTH_SHORT).show()
                 refreshStats()
             })
@@ -399,10 +410,10 @@ class MainActivity : AppCompatActivity() {
             addView(recentView)
         })
 
-        // Nightly DGX Spark Auto-Retrain Sync Card
+        // C5 Strictly Offline Local Personalization Card (Zero Network Egress)
         col.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Auto-retrain nocturne (DGX Spark)"
+                text = "Personnalisation locale hors-ligne (zéro réseau)"
                 textSize = 15f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(fg)
@@ -414,54 +425,63 @@ class MainActivity : AppCompatActivity() {
             }
             addView(syncStatusView)
 
-            val syncRow = LinearLayout(this@MainActivity).apply {
+            val optInRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            syncRow.addView(TextView(this@MainActivity).apply {
-                text = "Sync auto chaque nuit (Wi-Fi + en charge)"
+            optInRow.addView(TextView(this@MainActivity).apply {
+                text = "Opt-in : calibration & classement personnel (veille + en charge)"
                 textSize = 13.5f
                 setTextColor(fg)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-            syncRow.addView(Switch(this@MainActivity).apply {
-                isChecked = prefs.getBoolean(SparkSyncWorker.KEY_SPARK_SYNC_ENABLED, true)
+            personalizeSwitch = Switch(this@MainActivity).apply {
+                isChecked = prefs.getBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, false)
                 setOnCheckedChangeListener { _, checked ->
-                    prefs.edit().putBoolean(SparkSyncWorker.KEY_SPARK_SYNC_ENABLED, checked).apply()
-                    if (checked) SparkSyncWorker.scheduleNightly(applicationContext)
+                    val ed = prefs.edit()
+                        .putBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, checked)
+                    if (checked && !prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, false)) {
+                        ed.putBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, true)
+                        telemetry.enabled = true
+                        telemetrySwitch.isChecked = true
+                    }
+                    ed.apply()
+                    LocalPersonalizationScheduler.syncSchedule(applicationContext)
+                    refreshStats()
+                }
+            }
+            optInRow.addView(personalizeSwitch)
+            addView(optInRow)
+
+            addView(makeButton("Entraîner hors-ligne maintenant (en charge)", primary = true) {
+                uiScope.launch {
+                    val res = withContext(Dispatchers.Default) {
+                        LocalPersonalizationScheduler.runOfflineNow(
+                            context = applicationContext,
+                            requireScreenIdle = false
+                        )
+                    }
+                    Toast.makeText(this@MainActivity, res.summary, Toast.LENGTH_SHORT).show()
+                    refreshStats()
                 }
             })
-            addView(syncRow)
 
-            val urlInput = EditText(this@MainActivity).apply {
-                hint = SparkSyncWorker.DEFAULT_SPARK_URL
-                setText(prefs.getString(SparkSyncWorker.KEY_SPARK_URL, SparkSyncWorker.DEFAULT_SPARK_URL))
-                setTextColor(fg)
-                setHintTextColor(muted)
-                textSize = 13f
-                isSingleLine = true
-            }
-            addView(urlInput)
+            addView(makeButton("Restaurer l'état précédent (rollback atomique)") {
+                val ok = LocalPersonalizationScheduler.rollbackLastGood(applicationContext)
+                val msg = if (ok) "État précédent restauré." else "Aucun snapshot précédent disponible."
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                refreshStats()
+            })
 
-            val tokenInput = EditText(this@MainActivity).apply {
-                hint = "Spark Memory API token (Bearer)"
-                setText(prefs.getString(SparkSyncWorker.KEY_SPARK_TOKEN, ""))
-                setTextColor(fg)
-                setHintTextColor(muted)
-                textSize = 13f
-                isSingleLine = true
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            }
-            addView(tokenInput)
-
-            addView(makeButton("Enregistrer & synchroniser maintenant", primary = true) {
-                prefs.edit()
-                    .putString(SparkSyncWorker.KEY_SPARK_URL, urlInput.text.toString().trim().ifEmpty { SparkSyncWorker.DEFAULT_SPARK_URL })
-                    .putString(SparkSyncWorker.KEY_SPARK_TOKEN, tokenInput.text.toString().trim())
-                    .apply()
-                SparkSyncWorker.scheduleNightly(applicationContext)
-                SparkSyncWorker.runNow(applicationContext)
-                Toast.makeText(this@MainActivity, "Sync DGX Spark lancée en arrière-plan.", Toast.LENGTH_SHORT).show()
+            addView(makeButton("Réinitialiser toute la personnalisation (1-tap)") {
+                LocalPersonalizationScheduler.resetAllPersonalization(applicationContext, telemetry)
+                telemetrySwitch.isChecked = false
+                personalizeSwitch.isChecked = false
+                Toast.makeText(
+                    this@MainActivity,
+                    "Personnalisation et base locale intégralement effacées.",
+                    Toast.LENGTH_SHORT
+                ).show()
                 refreshStats()
             })
         })
@@ -508,19 +528,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        uiScope.cancel()
         telemetry.close()
         super.onDestroy()
     }
 
     private fun refreshStats() {
         val personal = File(filesDir, "personal_lexicon.tsv")
+        val learned = File(filesDir, NativeEngine.LEARNED_PERSONAL_LEXICON_FILE_NAME)
         val cal0 = File(filesDir, "spatial_cal_d0.json")
         val cal1 = File(filesDir, "spatial_cal_d1.json")
 
-        val ggufInfo = NativeEngine.imeStatus()
-        val persInfo = if (personal.exists()) " · Dico perso : ${personal.readLines().size} mots" else ""
+        val modelInfo = NativeEngine.imeStatus()
+        val staticCount = if (personal.exists()) personal.readLines().count { it.isNotBlank() } else 0
+        val learnedCount = if (learned.exists()) learned.readLines().count { it.isNotBlank() } else 0
+        val totalPersonal = staticCount + learnedCount
+        val persInfo = if (totalPersonal > 0) " · Dico perso : $totalPersonal mots" else ""
         val calInfo = " · Calib D0:${if (cal0.exists()) "✓" else "init"} D1:${if (cal1.exists()) "✓" else "init"}"
-        modelStatusView.text = ggufInfo + persInfo + calInfo
+        modelStatusView.text = modelInfo + persInfo + calInfo
 
         val st = telemetry.getStats()
         statsView.text =
@@ -529,12 +554,12 @@ class MainActivity : AppCompatActivity() {
 
         val recent = telemetry.getRecentCorrections(10)
         val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
-        val syncStatus = prefs.getString(SparkSyncWorker.KEY_LAST_SYNC_STATUS, "") ?: ""
-        val hasToken = !prefs.getString(SparkSyncWorker.KEY_SPARK_TOKEN, "").isNullOrBlank()
+        val pStatus = prefs.getString(LocalPersonalizationScheduler.KEY_LAST_PERSONALIZATION_STATUS, "") ?: ""
+        val optedIn = prefs.getBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, false)
         syncStatusView.text = when {
-            syncStatus.isNotBlank() -> "Dernière sync : $syncStatus"
-            hasToken -> "Prêt · sync automatique chaque nuit (Wi-Fi + en charge)"
-            else -> "Renseigne ton token Spark Memory pour activer la sync nocturne"
+            pStatus.isNotBlank() -> "Dernier cycle : $pStatus"
+            optedIn -> "Actif · entraînement local uniquement en veille + en charge (0 octet réseau)"
+            else -> "Désactivé par défaut · aucune donnée ne quitte le téléphone"
         }
         recentView.text = if (recent.isEmpty()) {
             "Dernières corrections : aucune pour le moment."

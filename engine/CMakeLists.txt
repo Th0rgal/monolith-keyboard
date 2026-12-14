@@ -14,6 +14,7 @@ set(MONOLITH_CORE_SRCS
     src/linfer_scorer.cpp
     src/candidate_ranker.cpp
     src/autocorrect_engine.cpp
+    src/local_personalizer.cpp
 )
 
 add_library(monolith_core STATIC ${MONOLITH_CORE_SRCS})
@@ -50,6 +51,9 @@ if(MONOLITH_BUILD_TESTS)
 
     add_executable(monolith_ranker_parity_test tests/ranker_parity_test.cpp)
     target_link_libraries(monolith_ranker_parity_test PRIVATE monolith_core)
+
+    add_executable(monolith_personalization_test tests/personalization_test.cpp)
+    target_link_libraries(monolith_personalization_test PRIVATE monolith_core)
 
     add_executable(monolith_c2_c3_runner ../tools/c2_c3_runner.cpp)
     target_link_libraries(monolith_c2_c3_runner PRIVATE monolith_core)

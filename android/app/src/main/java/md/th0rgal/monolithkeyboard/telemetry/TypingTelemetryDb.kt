@@ -4,7 +4,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -25,15 +24,37 @@ data class TelemetryStats(
     val personalVocabCount: Long
 )
 
+data class PersonalizationSnapshot(
+    val touchTs: LongArray,
+    val touchDisplayId: IntArray,
+    val touchRawKey: ByteArray,
+    val touchCommittedChar: ByteArray,
+    val touchNormX: FloatArray,
+    val touchNormY: FloatArray,
+    val touchDtMs: IntArray,
+    val corrTs: LongArray,
+    val corrDisplayId: IntArray,
+    val corrContextPrev: Array<String>,
+    val corrRawTyped: Array<String>,
+    val corrProposed: Array<String>,
+    val corrFinalWord: Array<String>,
+    val corrOutcome: Array<String>,
+    val corrIsAccent: BooleanArray,
+    val vocabWords: Array<String>,
+    val vocabCounts: IntArray,
+    val vocabSources: Array<String>,
+    val vocabUpdatedMs: LongArray
+)
+
 /**
- * Strictly local SQLite store for Thomas's personal touch calibration & autocorrect feedback.
- * Zero network permissions; exported only explicitly by the user via UI or ADB/SSH.
+ * Strictly local SQLite store for opt-in personal touch calibration & autocorrect feedback.
+ * Zero network permissions; never uploaded off-device; wiped completely on 1-tap reset.
  */
 class TypingTelemetryDb(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "monolith_telemetry.db", null, 1) {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    @Volatile var enabled: Boolean = true
+    @Volatile var enabled: Boolean = false
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -89,7 +110,7 @@ class TypingTelemetryDb(context: Context) :
         ys: FloatArray,
         dts: IntArray
     ) {
-        if (!enabled) return
+        if (!enabled || !PrivacyGuard.isSafeWordForLearning(committedWord)) return
         val ts = System.currentTimeMillis()
         ioExecutor.execute {
             try {
@@ -131,16 +152,16 @@ class TypingTelemetryDb(context: Context) :
         confidence: Float
     ) {
         if (!enabled) return
+        if (!PrivacyGuard.isSafeWordForLearning(rawTyped) || !PrivacyGuard.isSafeWordForLearning(finalWord)) return
         val ts = System.currentTimeMillis()
-        // Keep only the last 60 chars of preceding context
-        val trimmedCtx = if (contextPrev.length > 60) contextPrev.takeLast(60) else contextPrev
+        val sanitizedCtx = PrivacyGuard.sanitizeContextForLocalStore(contextPrev, maxChars = 60)
         ioExecutor.execute {
             try {
                 val cv = ContentValues().apply {
                     put("ts_ms", ts)
                     put("display_id", displayId)
                     put("app_category", appCategory)
-                    put("context_prev", trimmedCtx)
+                    put("context_prev", sanitizedCtx)
                     put("raw_typed", rawTyped)
                     put("proposed", proposed)
                     put("final_word", finalWord)
@@ -155,8 +176,9 @@ class TypingTelemetryDb(context: Context) :
     }
 
     fun recordPersonalVocab(word: String, source: String) {
+        if (!enabled) return
         val clean = word.trim()
-        if (clean.length < 2) return
+        if (!PrivacyGuard.isSafeWordForLearning(clean)) return
         val ts = System.currentTimeMillis()
         ioExecutor.execute {
             try {
@@ -213,6 +235,116 @@ class TypingTelemetryDb(context: Context) :
         return out
     }
 
+    fun readPersonalizationSnapshot(
+        maxTouches: Int = 4000,
+        maxCorrections: Int = 2000,
+        maxVocab: Int = 500
+    ): PersonalizationSnapshot {
+        val db = readableDatabase
+
+        val tTs = ArrayList<Long>()
+        val tDisp = ArrayList<Int>()
+        val tRk = ArrayList<Byte>()
+        val tCc = ArrayList<Byte>()
+        val tX = ArrayList<Float>()
+        val tY = ArrayList<Float>()
+        val tDt = ArrayList<Int>()
+        db.rawQuery(
+            """
+            SELECT ts_ms, display_id, raw_key, committed_char, norm_x, norm_y, dt_ms
+            FROM (
+                SELECT id, ts_ms, display_id, raw_key, committed_char, norm_x, norm_y, dt_ms
+                FROM touch_events
+                ORDER BY id DESC LIMIT ?
+            )
+            ORDER BY id ASC
+            """.trimIndent(),
+            arrayOf(maxTouches.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rk = c.getString(2).firstOrNull()?.lowercaseChar() ?: continue
+                val cc = c.getString(3).firstOrNull()?.lowercaseChar() ?: rk
+                tTs.add(c.getLong(0))
+                tDisp.add(c.getInt(1))
+                tRk.add(rk.code.toByte())
+                tCc.add(cc.code.toByte())
+                tX.add(c.getFloat(4))
+                tY.add(c.getFloat(5))
+                tDt.add(c.getInt(6))
+            }
+        }
+
+        val cTs = ArrayList<Long>()
+        val cDisp = ArrayList<Int>()
+        val cCtx = ArrayList<String>()
+        val cRaw = ArrayList<String>()
+        val cProp = ArrayList<String>()
+        val cFin = ArrayList<String>()
+        val cOut = ArrayList<String>()
+        val cAcc = ArrayList<Boolean>()
+        db.rawQuery(
+            """
+            SELECT ts_ms, display_id, context_prev, raw_typed, proposed, final_word, outcome, is_accent
+            FROM (
+                SELECT id, ts_ms, display_id, context_prev, raw_typed, proposed, final_word, outcome, is_accent
+                FROM correction_events
+                ORDER BY id DESC LIMIT ?
+            )
+            ORDER BY id ASC
+            """.trimIndent(),
+            arrayOf(maxCorrections.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                cTs.add(c.getLong(0))
+                cDisp.add(c.getInt(1))
+                cCtx.add(c.getString(2))
+                cRaw.add(c.getString(3))
+                cProp.add(c.getString(4))
+                cFin.add(c.getString(5))
+                cOut.add(c.getString(6))
+                cAcc.add(c.getInt(7) == 1)
+            }
+        }
+
+        val vWord = ArrayList<String>()
+        val vCount = ArrayList<Int>()
+        val vSrc = ArrayList<String>()
+        val vUpd = ArrayList<Long>()
+        db.rawQuery(
+            "SELECT word, count, source, updated_ms FROM personal_vocab ORDER BY count DESC LIMIT ?",
+            arrayOf(maxVocab.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                vWord.add(c.getString(0))
+                vCount.add(c.getInt(1))
+                vSrc.add(c.getString(2))
+                vUpd.add(c.getLong(3))
+            }
+        }
+
+        return PersonalizationSnapshot(
+            touchTs = tTs.toLongArray(),
+            touchDisplayId = tDisp.toIntArray(),
+            touchRawKey = tRk.toByteArray(),
+            touchCommittedChar = tCc.toByteArray(),
+            touchNormX = tX.toFloatArray(),
+            touchNormY = tY.toFloatArray(),
+            touchDtMs = tDt.toIntArray(),
+            corrTs = cTs.toLongArray(),
+            corrDisplayId = cDisp.toIntArray(),
+            corrContextPrev = cCtx.toTypedArray(),
+            corrRawTyped = cRaw.toTypedArray(),
+            corrProposed = cProp.toTypedArray(),
+            corrFinalWord = cFin.toTypedArray(),
+            corrOutcome = cOut.toTypedArray(),
+            corrIsAccent = cAcc.toBooleanArray(),
+            vocabWords = vWord.toTypedArray(),
+            vocabCounts = vCount.toIntArray(),
+            vocabSources = vSrc.toTypedArray(),
+            vocabUpdatedMs = vUpd.toLongArray()
+        )
+    }
+
     fun exportToJsonl(outDir: File): Pair<File, File> {
         outDir.mkdirs()
         val touchesFile = File(outDir, "touch_events.jsonl")
@@ -220,7 +352,10 @@ class TypingTelemetryDb(context: Context) :
         val db = readableDatabase
 
         touchesFile.bufferedWriter().use { w ->
-            db.rawQuery("SELECT ts_ms,display_id,raw_key,committed_char,norm_x,norm_y,dt_ms FROM touch_events ORDER BY id ASC", null).use { c ->
+            db.rawQuery(
+                "SELECT ts_ms,display_id,raw_key,committed_char,norm_x,norm_y,dt_ms FROM touch_events ORDER BY id ASC",
+                null
+            ).use { c ->
                 while (c.moveToNext()) {
                     val obj = JSONObject()
                         .put("ts_ms", c.getLong(0))
@@ -261,87 +396,23 @@ class TypingTelemetryDb(context: Context) :
         return touchesFile to corrFile
     }
 
-    data class IncrementalBatch(
-        val touches: JSONArray,
-        val maxTouchId: Long,
-        val corrections: JSONArray,
-        val maxCorrectionId: Long,
-        val vocab: JSONArray
-    )
-
-    fun readUnsyncedBatch(afterTouchId: Long, afterCorrId: Long, limit: Int = 500): IncrementalBatch {
-        val db = readableDatabase
-        val touches = JSONArray()
-        var maxT = afterTouchId
-        db.rawQuery(
-            "SELECT id,ts_ms,display_id,raw_key,committed_char,norm_x,norm_y,dt_ms FROM touch_events WHERE id > ? ORDER BY id ASC LIMIT ?",
-            arrayOf(afterTouchId.toString(), limit.toString())
-        ).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                if (id > maxT) maxT = id
-                touches.put(
-                    JSONObject()
-                        .put("id", id)
-                        .put("ts_ms", c.getLong(1))
-                        .put("display_id", c.getInt(2))
-                        .put("raw_key", c.getString(3))
-                        .put("committed_char", c.getString(4))
-                        .put("norm_x", c.getDouble(5))
-                        .put("norm_y", c.getDouble(6))
-                        .put("dt_ms", c.getInt(7))
-                )
+    fun wipeAllSync() {
+        try {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                db.delete("touch_events", null, null)
+                db.delete("correction_events", null, null)
+                db.delete("personal_vocab", null, null)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
+        } catch (_: Exception) {
         }
-
-        val corrs = JSONArray()
-        var maxC = afterCorrId
-        db.rawQuery(
-            "SELECT id,ts_ms,display_id,app_category,context_prev,raw_typed,proposed,final_word,outcome,is_accent,confidence FROM correction_events WHERE id > ? ORDER BY id ASC LIMIT ?",
-            arrayOf(afterCorrId.toString(), limit.toString())
-        ).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getLong(0)
-                if (id > maxC) maxC = id
-                corrs.put(
-                    JSONObject()
-                        .put("id", id)
-                        .put("ts_ms", c.getLong(1))
-                        .put("display_id", c.getInt(2))
-                        .put("app_category", c.getString(3))
-                        .put("context_prev", c.getString(4))
-                        .put("raw_typed", c.getString(5))
-                        .put("proposed", c.getString(6))
-                        .put("final_word", c.getString(7))
-                        .put("outcome", c.getString(8))
-                        .put("is_accent", c.getInt(9) == 1)
-                        .put("confidence", c.getDouble(10))
-                )
-            }
-        }
-
-        val vocab = JSONArray()
-        db.rawQuery("SELECT word,count,source,updated_ms FROM personal_vocab ORDER BY count DESC LIMIT 500", null).use { c ->
-            while (c.moveToNext()) {
-                vocab.put(
-                    JSONObject()
-                        .put("word", c.getString(0))
-                        .put("count", c.getInt(1))
-                        .put("source", c.getString(2))
-                        .put("updated_ms", c.getLong(3))
-                )
-            }
-        }
-        return IncrementalBatch(touches, maxT, corrs, maxC, vocab)
     }
 
     fun wipeAll() {
-        ioExecutor.execute {
-            try {
-                writableDatabase.delete("touch_events", null, null)
-                writableDatabase.delete("correction_events", null, null)
-            } catch (_: Exception) {
-            }
-        }
+        ioExecutor.execute { wipeAllSync() }
     }
 }

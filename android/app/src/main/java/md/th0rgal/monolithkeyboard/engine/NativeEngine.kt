@@ -2,10 +2,28 @@ package md.th0rgal.monolithkeyboard.engine
 
 import android.content.Context
 import android.util.Log
+import md.th0rgal.monolithkeyboard.telemetry.PersonalizationSnapshot
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
+
+data class OfflinePersonalizationResult(
+    val status: String,
+    val abortReason: String,
+    val summary: String,
+    val trainEvents: Int,
+    val holdoutEvents: Int,
+    val learnedVocabWords: Int,
+    val calibratedTouchesD0: Int,
+    val calibratedTouchesD1: Int,
+    val personalHeadEnabled: Boolean,
+    val baseHoldoutFalseChanges: Int,
+    val candHoldoutFalseChanges: Int,
+    val baseHoldoutRecoveries: Int,
+    val candHoldoutRecoveries: Int,
+    val recoveredInterruptedWrite: Boolean
+)
 
 data class TouchSample(
     val x: Float,
@@ -64,6 +82,8 @@ class NativeEngine(ime: Boolean = false) {
      */
     fun initializeLexiconOnly(context: Context) = access(Unit, wait = true) {
         val filesDir = context.filesDir
+        nativeRecoverPersonalization(filesDir.absolutePath)
+
         val lexFile = File(filesDir, "monolith_lexicon.bin")
         copyAssetIfNeeded(context, "monolith_lexicon.bin", lexFile)
         if (lexFile.exists()) {
@@ -71,11 +91,18 @@ class NativeEngine(ime: Boolean = false) {
             Log.i(TAG, "Loaded lexicon (${lexFile.length() / 1024} KiB): ok=$ok")
         }
 
-        // Load personal dictionary (imported from iPhone or learned locally)
+        // Load static imported personal dictionary (e.g. imported from iPhone)
         val personalFile = File(filesDir, "personal_lexicon.tsv")
         if (personalFile.exists()) {
             val n = nativeLoadPersonalDict(ptr, personalFile.absolutePath)
             Log.i(TAG, "Loaded personal dictionary: $n words")
+        }
+
+        // Load C5 offline-promoted learned personal vocabulary if present
+        val learnedFile = File(filesDir, LEARNED_PERSONAL_LEXICON_FILE_NAME)
+        if (learnedFile.exists()) {
+            val n = nativeLoadPersonalDict(ptr, learnedFile.absolutePath)
+            Log.i(TAG, "Loaded C5 learned vocabulary: $n words")
         }
     }
 
@@ -234,10 +261,23 @@ class NativeEngine(ime: Boolean = false) {
      */
     fun hotReloadArtifacts(context: Context) = access(Unit, wait = true) {
         val filesDir = context.filesDir
+        nativeRecoverPersonalization(filesDir.absolutePath)
+
+        // Reload clean base lexicon first so wiped/rolled-back personal words do not linger in RAM
+        val lexFile = File(filesDir, "monolith_lexicon.bin")
+        copyAssetIfNeeded(context, "monolith_lexicon.bin", lexFile)
+        if (lexFile.exists()) {
+            nativeLoadLexicon(ptr, lexFile.absolutePath)
+        }
         val personalFile = File(filesDir, "personal_lexicon.tsv")
         if (personalFile.exists()) {
             val n = nativeLoadPersonalDict(ptr, personalFile.absolutePath)
             Log.i(TAG, "Hot-reloaded personal dictionary: $n words")
+        }
+        val learnedFile = File(filesDir, LEARNED_PERSONAL_LEXICON_FILE_NAME)
+        if (learnedFile.exists()) {
+            val n = nativeLoadPersonalDict(ptr, learnedFile.absolutePath)
+            Log.i(TAG, "Hot-reloaded C5 learned vocabulary: $n words")
         }
         val shortcutsFile = File(filesDir, "shortcuts.tsv")
         if (shortcutsFile.exists()) {
@@ -247,12 +287,20 @@ class NativeEngine(ime: Boolean = false) {
         for (displayId in intArrayOf(0, 1)) {
             val calFile = File(filesDir, "spatial_cal_d$displayId.json")
             if (calFile.exists()) {
-                nativeLoadCalibration(ptr, displayId, calFile.readText())
+                if (!nativeLoadCalibration(ptr, displayId, calFile.readText())) {
+                    nativeResetCalibration(ptr, displayId)
+                }
+            } else {
+                nativeResetCalibration(ptr, displayId)
             }
         }
         val rankerFile = File(filesDir, RANKER_WEIGHTS_FILE_NAME)
         if (rankerFile.isFile) {
-            nativeLoadRankerWeights(ptr, rankerFile.readText())
+            if (!nativeLoadRankerWeights(ptr, rankerFile.readText())) {
+                nativeResetRankerWeights(ptr)
+            }
+        } else {
+            nativeResetRankerWeights(ptr)
         }
         val tokFile = File(filesDir, TOKENIZER_FILE_NAME).takeIf { it.isFile }
         val linferFile = File(filesDir, DEFAULT_LINFER_FILE_NAME)
@@ -432,10 +480,136 @@ class NativeEngine(ime: Boolean = false) {
     private external fun nativeNextLogits(
         ptr: Long, ctxIds: IntArray, budgetMs: Int, generation: Long
     ): FloatArray
+    fun setPersonalizationAbortFlag(abortCode: Int) {
+        nativeSetPersonalizationAbortFlag(abortCode)
+    }
+
+    fun recoverPersonalization(context: Context): Boolean =
+        nativeRecoverPersonalization(context.filesDir.absolutePath)
+
+    fun rollbackPersonalization(context: Context): Boolean =
+        nativeRollbackPersonalization(context.filesDir.absolutePath)
+
+    fun wipePersonalization(context: Context) {
+        nativeWipePersonalization(context.filesDir.absolutePath)
+    }
+
+    fun runOfflinePersonalization(
+        context: Context,
+        snapshot: PersonalizationSnapshot,
+        nowMs: Long = System.currentTimeMillis(),
+        maxWallMs: Int = 5000
+    ): OfflinePersonalizationResult {
+        val filesDir = context.filesDir
+        val lexFile = File(filesDir, "monolith_lexicon.bin")
+        copyAssetIfNeeded(context, "monolith_lexicon.bin", lexFile)
+        val staticPersonal = File(filesDir, "personal_lexicon.tsv").takeIf { it.isFile }?.absolutePath.orEmpty()
+        val linferPath = File(filesDir, DEFAULT_LINFER_FILE_NAME).takeIf { it.isFile }?.absolutePath.orEmpty()
+        val tokPath = File(filesDir, TOKENIZER_FILE_NAME).takeIf { it.isFile }?.absolutePath.orEmpty()
+
+        val raw = nativeRunOfflinePersonalization(
+            lexFile.absolutePath,
+            filesDir.absolutePath,
+            staticPersonal,
+            linferPath,
+            tokPath,
+            nowMs,
+            maxWallMs,
+            snapshot.touchTs,
+            snapshot.touchDisplayId,
+            snapshot.touchRawKey,
+            snapshot.touchCommittedChar,
+            snapshot.touchNormX,
+            snapshot.touchNormY,
+            snapshot.touchDtMs,
+            snapshot.corrTs,
+            snapshot.corrDisplayId,
+            snapshot.corrContextPrev,
+            snapshot.corrRawTyped,
+            snapshot.corrProposed,
+            snapshot.corrFinalWord,
+            snapshot.corrOutcome,
+            snapshot.corrIsAccent,
+            snapshot.vocabWords,
+            snapshot.vocabCounts,
+            snapshot.vocabSources,
+            snapshot.vocabUpdatedMs
+        )
+        if (raw.size < 14) {
+            return OfflinePersonalizationResult(
+                status = "io_or_asset_error",
+                abortReason = "none",
+                summary = "JNI response truncated",
+                trainEvents = 0,
+                holdoutEvents = 0,
+                learnedVocabWords = 0,
+                calibratedTouchesD0 = 0,
+                calibratedTouchesD1 = 0,
+                personalHeadEnabled = false,
+                baseHoldoutFalseChanges = 0,
+                candHoldoutFalseChanges = 0,
+                baseHoldoutRecoveries = 0,
+                candHoldoutRecoveries = 0,
+                recoveredInterruptedWrite = false
+            )
+        }
+        return OfflinePersonalizationResult(
+            status = raw[0],
+            abortReason = raw[1],
+            summary = raw[2],
+            trainEvents = raw[3].toIntOrNull() ?: 0,
+            holdoutEvents = raw[4].toIntOrNull() ?: 0,
+            learnedVocabWords = raw[5].toIntOrNull() ?: 0,
+            calibratedTouchesD0 = raw[6].toIntOrNull() ?: 0,
+            calibratedTouchesD1 = raw[7].toIntOrNull() ?: 0,
+            personalHeadEnabled = raw[8] == "1",
+            baseHoldoutFalseChanges = raw[9].toIntOrNull() ?: 0,
+            candHoldoutFalseChanges = raw[10].toIntOrNull() ?: 0,
+            baseHoldoutRecoveries = raw[11].toIntOrNull() ?: 0,
+            candHoldoutRecoveries = raw[12].toIntOrNull() ?: 0,
+            recoveredInterruptedWrite = raw[13] == "1"
+        )
+    }
+
     private external fun nativeLoadCalibration(ptr: Long, displayId: Int, json: String): Boolean
     private external fun nativeExportCalibration(ptr: Long, displayId: Int): String
+    private external fun nativeResetCalibration(ptr: Long, displayId: Int)
     private external fun nativeLoadRankerWeights(ptr: Long, json: String): Boolean
     private external fun nativeExportRankerWeights(ptr: Long): String
+    private external fun nativeResetRankerWeights(ptr: Long)
+    private external fun nativeIsSafeWordForLearning(word: String): Boolean
+    private external fun nativeRecoverPersonalization(stateDir: String): Boolean
+    private external fun nativeRollbackPersonalization(stateDir: String): Boolean
+    private external fun nativeWipePersonalization(stateDir: String)
+    private external fun nativeSetPersonalizationAbortFlag(abortCode: Int)
+    private external fun nativeRunOfflinePersonalization(
+        baseLexPath: String,
+        stateDir: String,
+        staticPersonalPath: String,
+        linferPath: String,
+        tokenizerPath: String,
+        nowMs: Long,
+        maxWallMs: Int,
+        touchTs: LongArray,
+        touchDisp: IntArray,
+        touchRawKey: ByteArray,
+        touchCommChar: ByteArray,
+        touchX: FloatArray,
+        touchY: FloatArray,
+        touchDt: IntArray,
+        corrTs: LongArray,
+        corrDisp: IntArray,
+        corrCtx: Array<String>,
+        corrRaw: Array<String>,
+        corrProp: Array<String>,
+        corrFinal: Array<String>,
+        corrOutcome: Array<String>,
+        corrAccent: BooleanArray,
+        vocabWords: Array<String>,
+        vocabCounts: IntArray,
+        vocabSources: Array<String>,
+        vocabUpdated: LongArray
+    ): Array<String>
     private external fun nativeSuggestWhileTyping(
         ptr: Long, displayId: Int, raw: String,
         xs: FloatArray, ys: FloatArray, keys: ByteArray, ctx: String
@@ -458,6 +632,8 @@ class NativeEngine(ime: Boolean = false) {
         const val FALLBACK_F32_LINFER_FILE_NAME = "monolith-v2-f32.linfer"
         const val TOKENIZER_FILE_NAME = "tokenizer.json"
         const val RANKER_WEIGHTS_FILE_NAME = "c3_ranker_weights.json"
+        const val LEARNED_PERSONAL_LEXICON_FILE_NAME = "learned_personal_lexicon.tsv"
+        const val PERSONALIZATION_RECEIPT_FILE_NAME = "personalization_receipt.json"
         const val DEFAULT_CPU_THREADS = 1
         const val DEFAULT_MAX_CTX = 128
 
