@@ -516,23 +516,123 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Optional PyTorch/Transformers golden_fp32.json check (from dgx-spark)
+    // 3b. PyTorch/Transformers IEEE-754 FP32 layer-by-layer golden_fp32.json check (from dgx-spark)
     if (!spark_golden_path.empty() && std::filesystem::is_regular_file(spark_golden_path)) {
         const auto golden = loadJsonFile(spark_golden_path);
         if (golden.has("prompts")) {
+            auto readFloatVec = [](const JVal& arr_val) {
+                std::vector<float> out;
+                out.reserve(arr_val.arr.size());
+                for (const auto& v : arr_val.arr) out.push_back(static_cast<float>(v.num));
+                return out;
+            };
             for (const auto& gp : golden.at("prompts").arr) {
+                const std::string pid = gp.has("id") ? gp.at("id").str : "prompt";
+                const auto& id_arr = gp.has("token_ids") ? gp.at("token_ids").arr : gp.at("input_ids").arr;
                 std::vector<int32_t> ids;
-                for (const auto& v : gp.at("input_ids").arr) ids.push_back(static_cast<int32_t>(v.num));
+                for (const auto& v : id_arr) ids.push_back(static_cast<int32_t>(v.num));
+
                 LayerTrace tr;
-                check(f32_scorer.traceForward(ids, tr), "Trace against dgx-spark Transformers golden");
-                if (gp.has("top16_logits")) {
-                    int32_t exp_top1 = static_cast<int32_t>(gp.at("top16_logits").arr[0].arr[0].num);
-                    float exp_val = static_cast<float>(gp.at("top16_logits").arr[0].arr[1].num);
-                    check(tr.top16_logits[0].first == exp_top1 &&
-                              std::fabs(tr.top16_logits[0].second - exp_val) < 2e-3f,
-                          "Exact top-1 logit parity vs dgx-spark PyTorch/Transformers (id=" +
-                              std::to_string(exp_top1) + ", diff=" +
-                              std::to_string(std::fabs(tr.top16_logits[0].second - exp_val)) + ")");
+                check(f32_scorer.traceForward(ids, tr),
+                      "F32 traceForward against dgx-spark Transformers golden (" + pid + ")");
+
+                if (gp.has("embed_tokens") && gp.at("embed_tokens").has("last_token")) {
+                    const auto& lt = gp.at("embed_tokens").at("last_token");
+                    float emb_diff = maxVecDiff(tr.embed_head16, readFloatVec(lt.at("first_16")));
+                    float emb_l2_diff = std::fabs(tr.embed_l2 - static_cast<float>(lt.at("l2_norm").num));
+                    check(emb_diff < 1e-6f && emb_l2_diff < 1e-5f,
+                          "Transformers FP32 embed_tokens parity [" + pid + "] (max_diff=" +
+                              std::to_string(emb_diff) + ")");
+                }
+
+                if (gp.has("layers_post_block_last_token")) {
+                    const auto& layers = gp.at("layers_post_block_last_token").arr;
+                    float max_l_diff = 0.0f;
+                    float max_l2_diff = 0.0f;
+                    for (size_t l = 0; l < layers.size() && l < tr.layer_head16.size(); ++l) {
+                        max_l_diff = std::max(max_l_diff,
+                                              maxVecDiff(tr.layer_head16[l], readFloatVec(layers[l].at("first_16"))));
+                        max_l2_diff = std::max(max_l2_diff,
+                                               std::fabs(tr.layer_l2[l] - static_cast<float>(layers[l].at("l2_norm").num)));
+                    }
+                    check(layers.size() == 8 && max_l_diff < 2e-4f && max_l2_diff < 1e-3f,
+                          "Transformers FP32 all 8 decoder blocks (0..7) parity [" + pid + "] (max_diff=" +
+                              std::to_string(max_l_diff) + ", l2_diff=" + std::to_string(max_l2_diff) + ")");
+                }
+
+                if (gp.has("model_norm_last_token")) {
+                    const auto& mn = gp.at("model_norm_last_token");
+                    float mn_diff = maxVecDiff(tr.final_norm_head16, readFloatVec(mn.at("first_16")));
+                    float mn_l2_diff = std::fabs(tr.final_norm_l2 - static_cast<float>(mn.at("l2_norm").num));
+                    check(mn_diff < 2e-4f && mn_l2_diff < 1e-3f,
+                          "Transformers FP32 model.norm parity [" + pid + "] (max_diff=" +
+                              std::to_string(mn_diff) + ")");
+                }
+
+                if (gp.has("top_16_logits")) {
+                    const auto& t16 = gp.at("top_16_logits").arr;
+                    bool top8_ids_ok = t16.size() == 16;
+                    float max_logit_diff = 0.0f;
+                    for (size_t k = 0; k < t16.size() && k < tr.top16_logits.size(); ++k) {
+                        int32_t exp_id = static_cast<int32_t>(t16[k].at("token_id").num);
+                        float exp_logit = static_cast<float>(t16[k].at("logit").num);
+                        if (k < 8 && tr.top16_logits[k].first != exp_id) top8_ids_ok = false;
+                        if (tr.top16_logits[k].first == exp_id) {
+                            max_logit_diff = std::max(max_logit_diff,
+                                                      std::fabs(tr.top16_logits[k].second - exp_logit));
+                        }
+                    }
+                    check(top8_ids_ok && max_logit_diff < 5e-4f,
+                          "Transformers FP32 tied lm_head top-16 logits parity [" + pid + "] (top1_id=" +
+                              std::to_string(tr.top16_logits[0].first) + ", max_diff=" +
+                              std::to_string(max_logit_diff) + ")");
+                }
+
+                if (gp.has("incremental_kv_decode_2step")) {
+                    f32_scorer.reset();
+                    std::vector<int32_t> cur_ids = ids;
+                    ScoreOutcome out0 = ScoreOutcome::Skipped;
+                    auto logits0 = f32_scorer.nextLogits(cur_ids, 2000, &out0);
+                    bool kv_ok = (out0 == ScoreOutcome::Complete && logits0.size() == 16384);
+                    float max_kv_logit_diff = 0.0f;
+                    for (const auto& st : gp.at("incremental_kv_decode_2step").arr) {
+                        cur_ids.push_back(static_cast<int32_t>(st.at("input_token_id").num));
+                        ScoreOutcome out_step = ScoreOutcome::Skipped;
+                        auto step_logits = f32_scorer.nextLogits(cur_ids, 2000, &out_step);
+                        if (out_step != ScoreOutcome::Complete || step_logits.size() != 16384) {
+                            kv_ok = false;
+                            break;
+                        }
+                        const auto& t8 = st.at("top_8_logits").arr;
+                        int32_t best_id = static_cast<int32_t>(
+                            std::max_element(step_logits.begin(), step_logits.end()) - step_logits.begin());
+                        if (best_id != static_cast<int32_t>(t8[0].at("token_id").num)) kv_ok = false;
+                        for (const auto& entry : t8) {
+                            int32_t tid = static_cast<int32_t>(entry.at("token_id").num);
+                            float exp_l = static_cast<float>(entry.at("logit").num);
+                            max_kv_logit_diff = std::max(max_kv_logit_diff, std::fabs(step_logits[tid] - exp_l));
+                        }
+                    }
+                    check(kv_ok && max_kv_logit_diff < 5e-4f,
+                          "Transformers FP32 2-step incremental KV-cache decode parity [" + pid + "] (max_diff=" +
+                              std::to_string(max_kv_logit_diff) + ")");
+                }
+
+                if (gp.has("candidate_scoring")) {
+                    const auto& cs = gp.at("candidate_scoring");
+                    const std::string ctx = cs.at("context").str;
+                    std::vector<std::string> cands;
+                    std::vector<float> exp_lp;
+                    for (const auto& c : cs.at("candidates").arr) {
+                        cands.push_back(c.at("candidate").str);
+                        exp_lp.push_back(static_cast<float>(c.at("logprob_sum").num));
+                    }
+                    ScoreOutcome cs_out = ScoreOutcome::Skipped;
+                    auto got_lp = f32_scorer.scoreCandidates(ctx, cands, 2000, &cs_out);
+                    float max_cs_diff = maxVecDiff(got_lp, exp_lp);
+                    check(cs_out == ScoreOutcome::Complete && max_cs_diff < 5e-4f,
+                          "Transformers FP32 multi-branch candidate logprob_sum parity [" + pid + "] (max_diff=" +
+                              std::to_string(max_cs_diff) + ")");
                 }
             }
         }
