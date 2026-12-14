@@ -1,0 +1,15 @@
+000000000001c4d8 <monolith::LlamaReranker::loadModel(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char>> const&, int, int)>:
+   1c4d8: a9be7bfd     	stp	x29, x30, [sp, #-0x20]!
+   1c4dc: a9014ff4     	stp	x20, x19, [sp, #0x10]
+   1c4e0: 910003fd     	mov	x29, sp
+   1c4e4: f9400013     	ldr	x19, [x0]
+   1c4e8: b4000113     	cbz	x19, 0x1c508 <monolith::LlamaReranker::loadModel(std::__ndk1::basic_string<char, std::__ndk1::char_traits<char>, std::__ndk1::allocator<char>> const&, int, int)+0x30>
+   1c4ec: aa0003f4     	mov	x20, x0
+   1c4f0: aa1303e0     	mov	x0, x19
+   1c4f4: 94002493     	bl	0x25740 <_ZNSt6__ndk15mutex4lockEv@plt>
+   1c4f8: f9400288     	ldr	x8, [x20]
+   1c4fc: aa1303e0     	mov	x0, x19
+   1c500: 3900a11f     	strb	wzr, [x8, #0x28]
+   1c504: 94002493     	bl	0x25750 <_ZNSt6__ndk15mutex6unlockEv@plt>
+   1c508: 2a1f03e0     	mov	w0, wzr
+   1c50c: a9414ff4     	ldp	x20, x19, [sp, #0x10]

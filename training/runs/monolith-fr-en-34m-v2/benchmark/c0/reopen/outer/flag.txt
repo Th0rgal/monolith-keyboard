@@ -1,0 +1,5 @@
+mCurId=md.th0rgal.monolithkeyboard/.ime.MonolithImeService
+mCurTokenDisplayId=1
+mInputShown=true
+mWindowVisible=true
+C0_FLAG DISPLAY=1 INTACT=true VISIBLE=true FAILED=false COUNT=6 NS=[33562864, 33990417, 34347448, 34259063, 33639427, 33700781] BOTTOM=[0, 0, 0, 0, 0, 0]

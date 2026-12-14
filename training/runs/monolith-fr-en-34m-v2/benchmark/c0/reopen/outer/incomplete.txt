@@ -1,0 +1,5 @@
+mCurId=md.th0rgal.monolithkeyboard/.ime.MonolithImeService
+mCurTokenDisplayId=1
+mInputShown=true
+mWindowVisible=true
+C0_REOPEN DISPLAY=1 INTACT=true VISIBLE=false FAILED=true COUNT=0 NS=[0, 0, 0, 0, 0, 0]

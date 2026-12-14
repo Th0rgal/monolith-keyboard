@@ -1,0 +1,4 @@
+mCurId=md.th0rgal.monolithkeyboard/.ime.MonolithImeService
+mCurTokenDisplayId=1
+mInputShown=false
+mWindowVisible=false

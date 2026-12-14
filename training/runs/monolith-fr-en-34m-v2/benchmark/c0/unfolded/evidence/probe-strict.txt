@@ -1,0 +1,5 @@
+lexicon_match=true
+gguf_present=false
+gguf_maps=0
+gguf_fds=0
+stable=true

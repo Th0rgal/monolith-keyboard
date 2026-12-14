@@ -1,0 +1,14 @@
+raw, target, Spark commit, Razr hit, measured count
+weekend weekend week-end true 5
+cafe café café false 5
+pausse pause passé true 5
+aarch64 g++ (GCC) 16.2.0
+Revision display Razr-hit agreement Spark-words agreement keep/150 fix/150 measured Razr differences
+dea6a0b 0 357 201 150 113 {'desgin': 3}
+dea6a0b 1 357 201 150 113 {'desgin': 3}
+6502980 0 360 222 150 110 {}
+6502980 1 360 222 150 110 {}
+c2277ea 0 342 354 145 110 {'weekend': 5, 'cafe': 5, 'pausse': 5}
+c2277ea 1 342 354 145 110 {'weekend': 5, 'cafe': 5, 'pausse': 5}
+08f17c0 0 342 360 145 110 {'weekend': 5, 'cafe': 5, 'pausse': 5}
+08f17c0 1 342 360 145 110 {'weekend': 5, 'cafe': 5, 'pausse': 5}

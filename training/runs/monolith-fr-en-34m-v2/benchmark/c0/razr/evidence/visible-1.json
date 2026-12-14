@@ -1,0 +1,104 @@
+[
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 190356,
+    "utc": "2026-12-13T14:09:30.928622+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 73277,
+    "RSS_KiB": 215636,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  },
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 189812,
+    "utc": "2026-12-13T14:09:32.840821+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 72601,
+    "RSS_KiB": 214960,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  },
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 189736,
+    "utc": "2026-12-13T14:09:34.612541+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 72597,
+    "RSS_KiB": 214956,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  },
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 189756,
+    "utc": "2026-12-13T14:09:36.377928+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 72589,
+    "RSS_KiB": 214948,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  },
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 189764,
+    "utc": "2026-12-13T14:09:38.176712+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 72557,
+    "RSS_KiB": 214916,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  },
+  {
+    "apk_sha256": [
+      "4b089b3f910286e800e8dcac6572f00ae652198fb692af54425b463108572787"
+    ],
+    "stored_gguf_sha256": null,
+    "mapping": "unverified",
+    "process_rss_kib": 189816,
+    "utc": "2026-12-13T14:09:39.943131+00:00",
+    "posture": "CLOSED_HALL",
+    "PSS_KiB": 72553,
+    "RSS_KiB": 214912,
+    "default_monolith": true,
+    "ime": [
+      "mCurTokenDisplayId=1",
+      "mInputShown=true"
+    ]
+  }
+]

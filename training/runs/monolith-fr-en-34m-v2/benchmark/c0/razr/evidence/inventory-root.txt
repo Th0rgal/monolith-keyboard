@@ -1,0 +1,12 @@
+lexicon:
+8e2d41942c93a19f58bc2d1613bef543fbf31c1349f8104a5f7ddda7f33dc1b3  monolith_lexicon.bin
+gguf count:
+0
+standard file:
+absent
+engine mappings:
+0
+gguf mappings:
+0
+gguf fds:
+0
