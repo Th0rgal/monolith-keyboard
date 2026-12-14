@@ -1,0 +1,74 @@
+{
+  "schema": "monolith-c6-backend-benchmark-v1",
+  "model_pack": "monolith-v2-hq8.linfer",
+  "n_cases": 200,
+  "batching_ablation": {
+    "groups_tested": 52,
+    "unbatched_p50_ms": 127.6240,
+    "unbatched_p95_ms": 198.0196,
+    "unbatched_cpu_ms": 140.7337,
+    "batched_trie_p50_ms": 7.1172,
+    "batched_trie_p95_ms": 13.2241,
+    "batched_trie_cpu_ms": 78.2665,
+    "p95_speedup_x": 14.9742,
+    "max_abs_score_diff": 0.0000
+  },
+  "cpu_thread_sweep": [
+    {
+      "threads": 1,
+      "warm_p50_ms": 4.9606,
+      "warm_p95_ms": 10.6139,
+      "warm_p99_ms": 13.2114,
+      "warm_mean_ms": 5.1589,
+      "cold_p50_ms": 9.5649,
+      "cold_p95_ms": 11.5116,
+      "cpu_ms_per_prefill_plus_commit": 14.8434,
+      "false_changes_per_1k": 20.0000,
+      "recovery_pct": 83.0000,
+      "max_logit_diff_vs_1t": 0.0000,
+      "exact_decision_matches_vs_1t": 200
+    },
+    {
+      "threads": 2,
+      "warm_p50_ms": 5.8365,
+      "warm_p95_ms": 25.6252,
+      "warm_p99_ms": 37.2856,
+      "warm_mean_ms": 8.1053,
+      "cold_p50_ms": 10.3051,
+      "cold_p95_ms": 33.9266,
+      "cpu_ms_per_prefill_plus_commit": 21.9298,
+      "false_changes_per_1k": 20.0000,
+      "recovery_pct": 83.0000,
+      "max_logit_diff_vs_1t": 0.0000,
+      "exact_decision_matches_vs_1t": 200
+    },
+    {
+      "threads": 4,
+      "warm_p50_ms": 20.3783,
+      "warm_p95_ms": 43.9060,
+      "warm_p99_ms": 53.5377,
+      "warm_mean_ms": 21.3008,
+      "cold_p50_ms": 34.8131,
+      "cold_p95_ms": 52.8010,
+      "cpu_ms_per_prefill_plus_commit": 52.6215,
+      "false_changes_per_1k": 20.0000,
+      "recovery_pct": 83.0000,
+      "max_logit_diff_vs_1t": 0.0000,
+      "exact_decision_matches_vs_1t": 200
+    }
+  ],
+  "recommended_cpu_threads": 1,
+  "hexagon_unprivileged_probe": {
+  "fastrpc_library_loaded": false,
+  "symbols_resolved": false,
+  "unsigned_pd_accepted": false,
+  "skel_handle_opened": false,
+  "dsp_ready": false,
+  "last_rpc_rc": -1,
+  "probe_us": 133.75,
+  "stage": "dlopen_unavailable",
+  "detail": "libcdsprpc.so blocked or absent in current linker namespace: libcdsprpc.so: cannot open shared object file: No such file or directory",
+  "active_backend": "lean-infer-arm64-cpu"
+},
+  "decision": "retain_lean_infer_arm64_cpu_1t"
+}
