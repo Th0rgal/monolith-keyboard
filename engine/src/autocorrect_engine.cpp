@@ -252,11 +252,453 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
     return out;
 }
 
+CommitCandidateGroup AutocorrectEngine::inspectCommitCandidates(
+    int display_id,
+    const std::string& raw_typed,
+    const std::vector<TouchPoint>& touches,
+    const std::string& context_before) {
+    CommitCandidateGroup grp;
+    CommitDecision& dec = grp.deterministic_decision;
+    dec.raw_text = raw_typed;
+    dec.commit_text = raw_typed;
+    dec.was_autocorrected = false;
+
+    if (raw_typed.empty()) {
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    const std::string raw_lower = Lexicon::toLowerUtf8(raw_typed);
+    auto sit = shortcuts_.find(raw_lower);
+    if (sit != shortcuts_.end()) {
+        dec.commit_text = sit->second;
+        dec.was_autocorrected = true;
+        dec.is_shortcut = true;
+        dec.confidence = 1.0f;
+        dec.suggestions = {sit->second, raw_typed};
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    const WordShape pre_shape(raw_typed);
+    if (!pre_shape.protected_word) {
+        if (auto part = splitElision(lexicon_, raw_typed, touches)) {
+            auto sub = inspectCommitCandidates(display_id, part->stem, part->touches, context_before + part->prefix);
+            sub.deterministic_decision.raw_text = raw_typed;
+            if (sub.handled_deterministically) {
+                sub.deterministic_decision.commit_text = part->prefix + sub.deterministic_decision.commit_text;
+                for (auto& s : sub.deterministic_decision.suggestions) {
+                    s = part->prefix + s;
+                }
+                return sub;
+            }
+            sub.prefix = part->prefix + sub.prefix;
+            return sub;
+        }
+    }
+
+    updateLanguageAffinity(context_before);
+
+    uint8_t raw_flags = 0;
+    float raw_unigram = -15.5f;
+    const bool raw_is_exact = lexicon_.isExactWord(raw_typed, &raw_flags, &raw_unigram);
+    if (raw_is_exact && (raw_flags & kLangPersonal)) {
+        dec.suggestions.push_back(raw_typed);
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    auto lastContextWord = [&]() -> std::string {
+        int i = static_cast<int>(context_before.size()) - 1;
+        while (i >= 0 && (context_before[i] == ' ' || context_before[i] == '\n' ||
+                          context_before[i] == '\t' || context_before[i] == ',' ||
+                          context_before[i] == '.' || context_before[i] == '!' ||
+                          context_before[i] == '?' || context_before[i] == ':' ||
+                          context_before[i] == ';')) {
+            --i;
+        }
+        int end = i + 1;
+        while (i >= 0 && context_before[i] != ' ' && context_before[i] != '\n' &&
+               context_before[i] != '\t' && context_before[i] != ',' &&
+               context_before[i] != '.' && context_before[i] != '!' &&
+               context_before[i] != '?' && context_before[i] != ':' &&
+               context_before[i] != ';') {
+            --i;
+        }
+        if (end <= i + 1) return "";
+        return Lexicon::toLowerUtf8(
+            context_before.substr(static_cast<size_t>(i + 1), static_cast<size_t>(end - (i + 1))));
+    };
+
+    if (raw_typed == "i" && fr_affinity_ < 0.15f) {
+        dec.commit_text = "I";
+        dec.was_autocorrected = true;
+        dec.confidence = 0.95f;
+        dec.suggestions = {"I", "i"};
+        grp.handled_deterministically = true;
+        return grp;
+    }
+    if (raw_typed == "a" || raw_typed == "A") {
+        const std::string accented = (raw_typed == "A") ? "À" : "à";
+        const std::string prev = lastContextWord();
+        auto isAvoirSubject = [](const std::string& w) -> bool {
+            if (w.empty()) return false;
+            static const char* const kAvoirPrev[] = {
+                "il", "elle", "on", "qui", "y", "ca", "ça", "cela", "ceci",
+                "ne", "en", "qu'il", "qu'elle", "qu'on", "personne", "quelqu'un",
+                "chacun", "m'a", "t'a", "l'a", "n'a", "s'a", "m'", "t'", "l'", "n'", "s'"
+            };
+            for (const char* p : kAvoirPrev) {
+                if (w == p) return true;
+            }
+            return false;
+        };
+        auto isStrongFrenchPrepositionCue = [](const std::string& w) -> bool {
+            if (w.empty()) return false;
+            static const char* const kFrCue[] = {
+                "vais", "vas", "va", "allons", "allez", "vont", "aller",
+                "suis", "es", "est", "sommes", "êtes", "etes", "sont", "être", "etre",
+                "pense", "penses", "pensez", "penser", "retour", "retourner",
+                "arrive", "arrives", "arriver", "grâce", "grace", "face", "quant",
+                "prêt", "pret", "prête", "prete", "jusqu", "parler", "parle",
+                "dire", "dit", "dis", "donner", "donne", "envoyer", "envoie",
+                "demander", "demande", "répondre", "repondre", "réponds", "reponds",
+                "aider", "aide", "commencer", "commence", "continuer", "continue",
+                "chercher", "cherche", "jouer", "joue", "travailler", "travaille",
+                "habiter", "habite", "rester", "reste", "partir", "pars", "part",
+                "venir", "viens", "vient", "rdv", "rendez-vous", "dispo", "disponible",
+                "tout", "peu", "tour", "petit", "pas", "rien", "bon", "facile",
+                "difficile", "merci", "bienvenue", "salut", "coucou", "oui", "non",
+                "mais", "ou", "et", "donc", "c'est", "tu", "je", "nous", "vous",
+                "ils", "elles", "ici", "là", "la", "de", "retrouver", "envie",
+                "besoin", "droit", "mal", "peur", "hâte", "hate", "tard", "tôt", "tot"
+            };
+            for (const char* p : kFrCue) {
+                if (w == p) return true;
+            }
+            return false;
+        };
+
+        bool should_accent_a = false;
+        if (scorer_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
+            auto scores = scorer_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms,
+                                                  &dec.score_outcome);
+            if (scores.size() == 2 && scores[1] > scores[0] + 0.35f) {
+                should_accent_a = true;
+            }
+        }
+        if (!should_accent_a && !isAvoirSubject(prev)) {
+            if (isStrongFrenchPrepositionCue(prev) && fr_affinity_ >= -0.10f) {
+                should_accent_a = true;
+            } else if (fr_affinity_ > 0.12f && !prev.empty()) {
+                should_accent_a = true;
+            } else if (fr_affinity_ > 0.35f && prev.empty()) {
+                should_accent_a = true;
+            }
+        }
+
+        if (should_accent_a) {
+            dec.commit_text = accented;
+            dec.was_autocorrected = true;
+            dec.is_accent_only = true;
+            dec.confidence = 0.88f;
+            dec.suggestions = {accented, raw_typed};
+        } else if (fr_affinity_ >= -0.15f) {
+            dec.suggestions = {raw_typed, accented};
+        } else {
+            dec.suggestions = {raw_typed};
+        }
+        grp.score_outcome = dec.score_outcome;
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    const WordShape shape(raw_typed);
+    if (shape.protected_word) {
+        dec.suggestions.push_back(raw_typed);
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    const auto& sp = spatialFor(display_id);
+    auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 12);
+    if (cands.empty()) {
+        dec.suggestions.push_back(raw_typed);
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    const bool has_raw = std::any_of(cands.begin(), cands.end(), [](const Candidate& candidate) {
+        return candidate.is_exact_raw;
+    });
+    if (raw_is_exact && !has_raw) {
+        grp.handled_deterministically = true;
+        return grp;
+    }
+
+    // Ensure the raw/keep candidate is always explicitly represented for both OOV and in-lexicon words!
+    const std::string raw_folded = Lexicon::foldAscii(raw_typed);
+    if (!has_raw) {
+        Candidate raw_cand;
+        raw_cand.word = raw_typed;
+        raw_cand.folded = raw_folded;
+        raw_cand.flags = 0;
+        raw_cand.spatial_logp = 0.0f;
+        raw_cand.unigram_logp = -15.5f;
+        raw_cand.lm_logp = 0.0f;
+        raw_cand.total_score = -15.5f;
+        raw_cand.edit_distance = 0;
+        raw_cand.is_exact_folded = true;
+        raw_cand.is_exact_raw = true;
+        if (cands.size() >= 12) {
+            cands.back() = std::move(raw_cand);
+        } else {
+            cands.push_back(std::move(raw_cand));
+        }
+    }
+
+    std::vector<std::string> cand_words;
+    cand_words.reserve(cands.size());
+    for (const auto& c : cands) {
+        cand_words.push_back(c.is_exact_raw ? raw_typed : shape.matchCasing(c.word));
+    }
+
+    bool scored = false;
+    if (scorer_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
+        raw_folded.size() > 2) {
+        auto lm_scores = scorer_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &grp.score_outcome);
+        if (lm_scores.size() == cands.size()) {
+            scored = true;
+            for (size_t i = 0; i < cands.size(); ++i) {
+                cands[i].lm_logp = lm_scores[i];
+            }
+        }
+    }
+
+    grp.stem_raw = raw_typed;
+    grp.ranker_ctx.raw_typed = raw_typed;
+    grp.ranker_ctx.raw_flags = raw_flags;
+    grp.ranker_ctx.raw_unigram = raw_is_exact ? raw_unigram : -15.5f;
+    grp.ranker_ctx.raw_is_exact = raw_is_exact;
+    grp.ranker_ctx.mid_sentence_capitalized =
+        CandidateRanker::isMidSentenceCapitalized(shape.capitalized, context_before);
+    grp.ranker_ctx.word_length = shape.length;
+    grp.ranker_ctx.fr_affinity = fr_affinity_;
+    grp.ranker_ctx.has_touches = (!raw_folded.empty() && touches.size() == raw_folded.size());
+    grp.ranker_ctx.max_raw_tap_z =
+        grp.ranker_ctx.has_touches ? CandidateRanker::computeMaxRawTapZ(raw_folded, touches, sp) : 0.0f;
+    grp.ranker_ctx.lm_scored = scored;
+
+    grp.candidates = std::move(cands);
+    grp.cased_words = std::move(cand_words);
+    CandidateRanker::extractFeatures(grp.ranker_ctx, grp.candidates, grp.features);
+    return grp;
+}
+
 CommitDecision AutocorrectEngine::decideOnCommit(
     int display_id,
     const std::string& raw_typed,
     const std::vector<TouchPoint>& touches,
     const std::string& context_before) {
+    if (use_learned_ranker_) {
+        CommitCandidateGroup grp = inspectCommitCandidates(display_id, raw_typed, touches, context_before);
+        if (grp.handled_deterministically) {
+            return grp.deterministic_decision;
+        }
+
+        CommitDecision dec;
+        dec.raw_text = raw_typed;
+        dec.commit_text = raw_typed;
+        dec.was_autocorrected = false;
+        dec.score_outcome = grp.score_outcome;
+
+        const auto ranked = ranker_.rankCandidates(grp.ranker_ctx, grp.candidates);
+        if (ranked.empty()) {
+            dec.suggestions.push_back(raw_typed);
+            return dec;
+        }
+
+        const std::string stem_lower = Lexicon::toLowerUtf8(grp.stem_raw);
+        const auto& tau = ranker_.thresholds();
+        const float fr_aff = grp.ranker_ctx.fr_affinity;
+        const bool raw_exact = grp.ranker_ctx.raw_is_exact;
+        const uint8_t rflags = grp.ranker_ctx.raw_flags;
+        const int32_t wlen = grp.ranker_ctx.word_length;
+
+        auto isCandidateEligible = [&](size_t cidx) -> bool {
+            const auto& cand = grp.candidates[cidx];
+            if (cand.is_exact_raw || cand.word.empty()) return false;
+            if (cand.word.back() == '\'') return false;
+            if (cand.word.size() >= 3 && cand.word.compare(cand.word.size() - 3, 3, "\xE2\x80\x99") == 0) return false;
+            const std::string full = grp.prefix + grp.cased_words[cidx];
+            if (normalizeNfc(full) == normalizeNfc(raw_typed)) return false;
+            if (cand.is_exact_folded && (cand.flags & kFlagAccentOrApos)) {
+                const bool best_fr_only = ((cand.flags & kLangFr) != 0) && ((cand.flags & kLangEn) == 0);
+                const bool best_en_only = ((cand.flags & kLangEn) != 0) && ((cand.flags & kLangFr) == 0);
+                if (raw_exact) {
+                    if (stem_lower == "ca" && cand.word == "ça" && fr_aff >= -0.15f && !(rflags & kLangPersonal)) return true;
+                    if (stem_lower == "dont" && cand.word == "don't") return fr_aff < -0.15f;
+                    if (best_en_only && (rflags & kLangFr) && fr_aff >= -0.15f) return false;
+                    if (best_fr_only && (rflags & kLangEn) && !(rflags & kLangFr) && fr_aff < -0.05f) return false;
+                    return !(rflags & (kLangPersonal | kLangTech));
+                }
+                return (cand.unigram_logp > -15.5f || (cand.flags & kLangPersonal) != 0);
+            }
+            if (raw_exact) {
+                return cfg_.allow_valid_word_override && !(rflags & (kLangPersonal | kLangTech)) &&
+                       wlen > 2 && cand.edit_distance == 1 && cand.spatial_logp > -3.4f;
+            }
+            if (wlen == 2) {
+                return cand.edit_distance == 1 && cand.spatial_logp > -4.6f && cand.unigram_logp > -8.6f;
+            }
+            if (wlen >= 3) {
+                if (cand.edit_distance == 1 && cand.spatial_logp > cfg_.max_oov_spatial_penalty_ed1 &&
+                    (cand.unigram_logp > -15.2f || (cand.flags & kLangPersonal) != 0)) {
+                    return true;
+                }
+                if (cfg_.allow_ed2_autocorrect && cand.edit_distance == 2 && wlen >= 4 &&
+                    cand.spatial_logp > cfg_.max_oov_spatial_penalty_ed2 &&
+                    (cand.unigram_logp > (wlen == 4 ? -11.5f : -13.5f) || (cand.flags & kLangPersonal) != 0)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        float raw_logit = 0.0f;
+        bool found_raw = false;
+        const RankedCandidate* best_alt_rc = nullptr;
+        for (const auto& rc : ranked) {
+            const auto& c = grp.candidates[rc.cand_index];
+            if (c.is_exact_raw && !found_raw) {
+                raw_logit = rc.logit;
+                found_raw = true;
+            } else if (!c.is_exact_raw && !best_alt_rc && isCandidateEligible(rc.cand_index)) {
+                best_alt_rc = &rc;
+            }
+        }
+
+        if ((stem_lower == "ca" && fr_aff >= -0.15f && !(rflags & kLangPersonal)) ||
+            (stem_lower == "dont" && fr_aff < -0.15f)) {
+            const std::string wanted = (stem_lower == "ca") ? "ça" : "don't";
+            for (const auto& rc : ranked) {
+                if (grp.candidates[rc.cand_index].word == wanted) {
+                    best_alt_rc = &rc;
+                    break;
+                }
+            }
+        }
+
+        if (!best_alt_rc) {
+            for (const auto& rc : ranked) {
+                std::string w = grp.prefix + grp.cased_words[rc.cand_index];
+                if (std::find(dec.suggestions.begin(), dec.suggestions.end(), w) == dec.suggestions.end()) {
+                    dec.suggestions.push_back(std::move(w));
+                    if (dec.suggestions.size() >= 3) break;
+                }
+            }
+            if (dec.suggestions.empty()) dec.suggestions.push_back(raw_typed);
+            dec.confidence = 1.0f;
+            return dec;
+        }
+
+        const Candidate& best = grp.candidates[best_alt_rc->cand_index];
+        const std::string& best_stem_cased = grp.cased_words[best_alt_rc->cand_index];
+        const std::string best_full = grp.prefix + best_stem_cased;
+        const float margin = best_alt_rc->logit - (found_raw ? raw_logit : 0.0f);
+
+        bool accept_change = false;
+        bool accent_only = false;
+
+        if (normalizeNfc(best_full) != normalizeNfc(raw_typed)) {
+            if (best.is_exact_folded && (best.flags & kFlagAccentOrApos)) {
+                accent_only = true;
+                const bool best_fr_only = ((best.flags & kLangFr) != 0) && ((best.flags & kLangEn) == 0);
+                const bool best_en_only = ((best.flags & kLangEn) != 0) && ((best.flags & kLangFr) == 0);
+                if (raw_exact) {
+                    const float preset_acc_off = (cfg_.accent_restore_min_margin - 0.35f) * 1.5f;
+                    if (stem_lower == "ca" && best.word == "ça" && fr_aff >= -0.15f &&
+                        !(rflags & kLangPersonal)) {
+                        accept_change = true;
+                    } else if (stem_lower == "dont" && best.word == "don't") {
+                        accept_change = (fr_aff < -0.15f);
+                    } else if (best_en_only && (rflags & kLangFr) && fr_aff >= -0.15f) {
+                        accept_change = false;
+                    } else if (best_fr_only && (rflags & kLangEn) && !(rflags & kLangFr) && fr_aff < -0.05f) {
+                        accept_change = false;
+                    } else if (!(rflags & (kLangPersonal | kLangTech)) &&
+                               margin >= tau.tau_accent_in_lex + preset_acc_off) {
+                        accept_change = true;
+                    }
+                } else {
+                    if ((best.unigram_logp > -15.5f || (best.flags & kLangPersonal) != 0) &&
+                        margin >= tau.tau_accent_oov) {
+                        accept_change = true;
+                    }
+                }
+            } else if (raw_exact) {
+                // Valid dictionary word override (e.g., clod->cold, maid->mais, pain->plan, pad->pas)
+                if (cfg_.allow_valid_word_override &&
+                    !(rflags & (kLangPersonal | kLangTech)) &&
+                    wlen > 2 &&
+                    best.edit_distance == 1 &&
+                    best.spatial_logp > -3.4f) {
+                    const float preset_vw_off = 0.5f * (cfg_.valid_word_min_lm_gap - 3.2f);
+                    if (margin >= tau.tau_valid_word + preset_vw_off) {
+                        accept_change = true;
+                    }
+                }
+            } else {
+                // Genuine OOV word: abstain on clean proper nouns / unknown identifiers, rescue real typos
+                if (wlen == 2) {
+                    if (best.edit_distance == 1 && best.spatial_logp > -4.6f &&
+                        best.unigram_logp > -8.6f && margin >= tau.tau_oov_ed1 - 1.2f) {
+                        accept_change = true;
+                    }
+                } else if (wlen >= 3) {
+                    if (best.edit_distance == 1 &&
+                        best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1 &&
+                        (best.unigram_logp > -15.2f || (best.flags & kLangPersonal) != 0) &&
+                        margin >= tau.tau_oov_ed1) {
+                        accept_change = true;
+                    } else if (cfg_.allow_ed2_autocorrect &&
+                               best.edit_distance == 2 &&
+                               wlen >= 4 &&
+                               best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2 &&
+                               (best.unigram_logp > (wlen == 4 ? -11.5f : -13.5f) ||
+                                (best.flags & kLangPersonal) != 0) &&
+                               margin >= tau.tau_oov_ed2) {
+                        accept_change = true;
+                    }
+                }
+            }
+        }
+
+        if (accept_change) {
+            dec.commit_text = best_full;
+            dec.was_autocorrected = true;
+            dec.is_accent_only = accent_only;
+            dec.confidence = std::clamp(best_alt_rc->prob, 0.55f, 0.99f);
+            dec.suggestions.push_back(best_full);
+        } else {
+            dec.commit_text = raw_typed;
+            dec.was_autocorrected = false;
+            dec.confidence = 1.0f;
+        }
+
+        for (const auto& rc : ranked) {
+            std::string w = grp.prefix + grp.cased_words[rc.cand_index];
+            if (std::find(dec.suggestions.begin(), dec.suggestions.end(), w) == dec.suggestions.end()) {
+                dec.suggestions.push_back(std::move(w));
+                if (dec.suggestions.size() >= 3) break;
+            }
+        }
+        if (dec.suggestions.empty()) {
+            dec.suggestions.push_back(raw_typed);
+        }
+        return dec;
+    }
+
     CommitDecision dec;
     dec.raw_text = raw_typed;
     dec.commit_text = raw_typed;

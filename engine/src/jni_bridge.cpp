@@ -326,6 +326,22 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeExportCalibration(
     return env->NewStringUTF(eng->exportSpatialCalibration(static_cast<int>(display_id)).c_str());
 }
 
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadRankerWeights(
+    JNIEnv* env, jobject, jlong ptr, jstring json) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->loadRankerWeights(jstrToStd(env, json)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeExportRankerWeights(
+    JNIEnv* env, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return env->NewStringUTF("{}");
+    return env->NewStringUTF(eng->exportRankerWeights().c_str());
+}
+
 JNIEXPORT jobjectArray JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeSuggestWhileTyping(
     JNIEnv* env, jobject, jlong ptr, jint display_id, jstring raw,

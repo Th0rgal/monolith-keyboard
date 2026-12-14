@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "candidate_ranker.h"
 #include "lexicon.h"
 #include "linfer_scorer.h"
 #include "spatial_model.h"
@@ -68,6 +69,18 @@ struct CommitDecision {
     bool is_shortcut = false;
     float confidence = 0.0f;
     std::vector<std::string> suggestions;  // up to 3 suggestions for the top bar
+};
+
+struct CommitCandidateGroup {
+    bool handled_deterministically = false;
+    CommitDecision deterministic_decision;
+    std::string prefix;  // elision prefix if split
+    std::string stem_raw;
+    RankerContextInfo ranker_ctx;
+    std::vector<Candidate> candidates;
+    std::vector<std::string> cased_words;
+    std::vector<std::array<float, CandidateRanker::kInDim>> features;
+    ScoreOutcome score_outcome = ScoreOutcome::Skipped;
 };
 
 class AutocorrectEngine {
@@ -135,6 +148,21 @@ public:
     void setSubtletyPreset(SubtletyPreset preset) { cfg_ = SubtletyConfig::forPreset(preset); }
     const SubtletyConfig& config() const { return cfg_; }
 
+    void setUseLearnedRanker(bool enabled) { use_learned_ranker_ = enabled; }
+    bool useLearnedRanker() const { return use_learned_ranker_; }
+    bool loadRankerWeights(const std::string& json_text) { return ranker_.loadWeightsJson(json_text); }
+    bool loadRankerWeightsFile(const std::string& path) { return ranker_.loadWeightsFile(path); }
+    std::string exportRankerWeights() const { return ranker_.exportWeightsJson(); }
+    CandidateRanker& ranker() { return ranker_; }
+    const CandidateRanker& ranker() const { return ranker_; }
+
+    // Inspect exact live candidate group & 20-d ranker features for training/parity verification
+    CommitCandidateGroup inspectCommitCandidates(
+        int display_id,
+        const std::string& raw_typed,
+        const std::vector<TouchPoint>& touches,
+        const std::string& context_before);
+
     // Real-time suggestions while typing the current word (<2 ms, lexicon + spatial only)
     std::vector<std::string> suggestWhileTyping(
         int display_id,
@@ -166,6 +194,8 @@ private:
     SpatialModel spatial_d0_;  // Razr 60 Ultra inner display (Display #0)
     SpatialModel spatial_d1_;  // Razr 60 Ultra cover display (Display #1)
     LinferScorer scorer_;
+    CandidateRanker ranker_;
+    bool use_learned_ranker_ = true;
     SubtletyConfig cfg_;
     std::unordered_map<std::string, std::string> shortcuts_;
 

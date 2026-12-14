@@ -1,0 +1,11 @@
+{
+  "total_cases": 500,
+  "non_deterministic_ranker_cases": 436,
+  "total_candidate_logits_checked": 3972,
+  "max_abs_logit_diff": 0.0,
+  "logit_diff_bound": 1e-05,
+  "chosen_word_matches": 500,
+  "chosen_word_parity": 1.0,
+  "mismatches": [],
+  "pass": true
+}
