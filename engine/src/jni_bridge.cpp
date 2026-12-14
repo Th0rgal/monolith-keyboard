@@ -9,11 +9,14 @@
 #include <vector>
 
 #include "autocorrect_engine.h"
+#include "hexagon_probe.h"
 #include "local_personalizer.h"
 
 namespace {
 
 using monolith::AutocorrectEngine;
+using monolith::HexagonFaultMode;
+using monolith::HexagonProbe;
 using monolith::LocalPersonalizer;
 using monolith::PersonalCorrectionEvent;
 using monolith::PersonalizeAbortReason;
@@ -464,6 +467,15 @@ JNIEXPORT void JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeWipePersonalization(
     JNIEnv* env, jobject, jstring state_dir) {
     LocalPersonalizer::wipeAllPersonalization(jstrToStd(env, state_dir));
+}
+
+JNIEXPORT jstring JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeProbeHexagon(
+    JNIEnv* env, jobject, jint fault_code) {
+    int fc = static_cast<int>(fault_code);
+    if (fc < 0 || fc > 4) fc = 0;
+    auto rec = HexagonProbe::probe(static_cast<HexagonFaultMode>(fc));
+    return toJavaString(env, rec.toJson());
 }
 
 JNIEXPORT void JNICALL

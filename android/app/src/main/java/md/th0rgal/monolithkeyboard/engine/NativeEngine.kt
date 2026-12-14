@@ -494,6 +494,9 @@ class NativeEngine(ime: Boolean = false) {
         nativeWipePersonalization(context.filesDir.absolutePath)
     }
 
+    fun probeHexagonLab(faultCode: Int = 0): String =
+        nativeProbeHexagon(faultCode)
+
     fun runOfflinePersonalization(
         context: Context,
         snapshot: PersonalizationSnapshot,
@@ -581,6 +584,7 @@ class NativeEngine(ime: Boolean = false) {
     private external fun nativeRecoverPersonalization(stateDir: String): Boolean
     private external fun nativeRollbackPersonalization(stateDir: String): Boolean
     private external fun nativeWipePersonalization(stateDir: String)
+    private external fun nativeProbeHexagon(faultCode: Int): String
     private external fun nativeSetPersonalizationAbortFlag(abortCode: Int)
     private external fun nativeRunOfflinePersonalization(
         baseLexPath: String,

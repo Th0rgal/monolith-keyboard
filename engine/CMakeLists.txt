@@ -15,6 +15,7 @@ set(MONOLITH_CORE_SRCS
     src/candidate_ranker.cpp
     src/autocorrect_engine.cpp
     src/local_personalizer.cpp
+    src/hexagon_probe.cpp
 )
 
 add_library(monolith_core STATIC ${MONOLITH_CORE_SRCS})
@@ -22,11 +23,11 @@ if(NOT MSVC)
     set_source_files_properties(src/candidate_ranker.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 if(ANDROID)
-    target_link_libraries(monolith_core PUBLIC icu)
+    target_link_libraries(monolith_core PUBLIC icu dl)
 else()
     find_package(Threads REQUIRED)
     find_package(ICU REQUIRED COMPONENTS uc)
-    target_link_libraries(monolith_core PUBLIC ICU::uc Threads::Threads)
+    target_link_libraries(monolith_core PUBLIC ICU::uc Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 target_include_directories(monolith_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(NOT MSVC)
@@ -54,6 +55,9 @@ if(MONOLITH_BUILD_TESTS)
 
     add_executable(monolith_personalization_test tests/personalization_test.cpp)
     target_link_libraries(monolith_personalization_test PRIVATE monolith_core)
+
+    add_executable(monolith_c6_backend_test tests/c6_backend_test.cpp)
+    target_link_libraries(monolith_c6_backend_test PRIVATE monolith_core)
 
     add_executable(monolith_c2_c3_runner ../tools/c2_c3_runner.cpp)
     target_link_libraries(monolith_c2_c3_runner PRIVATE monolith_core)
