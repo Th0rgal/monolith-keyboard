@@ -1,15 +1,16 @@
 .cache/
 .gradle/
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/build/
 android/app/build/
 android/app/.cxx/
 engine/build-host/
-engine/third_party/llama.cpp/
 *.apk
 *.aab
 *.gguf
+*.linfer
 *.db
 *.jsonl
 personal_lexicon.tsv

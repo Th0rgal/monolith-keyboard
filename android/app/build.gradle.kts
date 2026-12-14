@@ -23,11 +23,10 @@ android {
             cmake {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
-                    "-DMONOLITH_ENABLE_LLAMA=ON",
                     "-DMONOLITH_BUILD_TESTS=OFF",
                     "-DCMAKE_BUILD_TYPE=Release"
                 )
-                cppFlags += listOf("-std=c++17", "-O3")
+                cppFlags += listOf("-std=c++17", "-O3", "-march=armv8.2-a+dotprod")
             }
         }
     }
@@ -57,8 +56,8 @@ android {
     }
 
     androidResources {
-        // Keep GGUF and binary lexicon uncompressed in APK for zero-copy mmap()
-        noCompress += listOf("gguf", "bin")
+        // Keep .linfer v2 weight packs and binary lexicon uncompressed in APK
+        noCompress += listOf("linfer", "bin")
     }
 
     packaging {

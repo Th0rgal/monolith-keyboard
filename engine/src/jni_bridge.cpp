@@ -2,6 +2,7 @@
 #include <unicode/ustring.h>
 #include <unicode/utf16.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -11,26 +12,38 @@
 namespace {
 
 using monolith::AutocorrectEngine;
+using monolith::ScoreOutcome;
 using monolith::TouchPoint;
 
 enum class InputKind { Exact, LeftContext };
 
-std::string jstrToStd(JNIEnv* env, jstring s, InputKind kind = InputKind::Exact) {
+std::string jstrToStd(JNIEnv* env, jstring s, InputKind kind = InputKind::Exact, bool* ok_out = nullptr) {
+    if (ok_out) *ok_out = true;
     if (!s) return {};
     const jsize length = env->GetStringLength(s);
-    if (length == 0 || length > INT32_MAX / 3) return {};
+    if (length == 0) return {};
+    if (length > INT32_MAX / 3) {
+        if (ok_out) *ok_out = false;
+        return {};
+    }
     const jchar* chars = env->GetStringChars(s, nullptr);
-    if (!chars) return {};
+    if (!chars) {
+        if (ok_out) *ok_out = false;
+        return {};
+    }
     const int32_t skip = kind == InputKind::LeftContext && U16_IS_TRAIL(chars[0]) ? 1 : 0;
     std::vector<UChar> source(chars + skip, chars + length);
     env->ReleaseStringChars(s, chars);
     if (source.empty()) return {};
     UErrorCode status = U_ZERO_ERROR;
     int32_t bytes = 0;
-    std::string out(length * 3, '\0');
-    u_strToUTF8(out.data(), out.size(), &bytes, source.data(), length - skip, &status);
-    if (U_FAILURE(status)) return {};
-    out.resize(bytes);
+    std::string out(static_cast<size_t>(length) * 3, '\0');
+    u_strToUTF8(out.data(), static_cast<int32_t>(out.size()), &bytes, source.data(), length - skip, &status);
+    if (U_FAILURE(status)) {
+        if (ok_out) *ok_out = false;
+        return {};
+    }
+    out.resize(static_cast<size_t>(bytes));
     return out;
 }
 
@@ -39,7 +52,8 @@ jstring toJavaString(JNIEnv* env, const std::string& text) {
     std::vector<UChar> decoded(text.size());
     UErrorCode status = U_ZERO_ERROR;
     int32_t length = 0;
-    u_strFromUTF8(decoded.data(), decoded.size(), &length, text.data(), text.size(), &status);
+    u_strFromUTF8(decoded.data(), static_cast<int32_t>(decoded.size()), &length,
+                  text.data(), static_cast<int32_t>(text.size()), &status);
     if (U_FAILURE(status)) return env->NewStringUTF("");
     std::vector<jchar> units(decoded.begin(), decoded.begin() + length);
     return env->NewString(units.data(), length);
@@ -65,6 +79,24 @@ std::vector<TouchPoint> unpackTouches(JNIEnv* env, jfloatArray xs, jfloatArray y
     env->ReleaseFloatArrayElements(ys, py, JNI_ABORT);
     env->ReleaseByteArrayElements(keys, pk, JNI_ABORT);
     return out;
+}
+
+std::vector<int32_t> unpackIntArray(JNIEnv* env, jintArray arr) {
+    std::vector<int32_t> out;
+    if (!arr) return out;
+    const jsize n = env->GetArrayLength(arr);
+    if (n <= 0) return out;
+    out.resize(static_cast<size_t>(n));
+    env->GetIntArrayRegion(arr, 0, n, reinterpret_cast<jint*>(out.data()));
+    return out;
+}
+
+jfloatArray toJFloatArray(JNIEnv* env, const std::vector<float>& vals) {
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(vals.size()));
+    if (arr && !vals.empty()) {
+        env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(vals.size()), vals.data());
+    }
+    return arr;
 }
 
 jobjectArray toJStringArray(JNIEnv* env, const std::vector<std::string>& items) {
@@ -126,12 +158,54 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeSetSubtlety(
     eng->setSubtletyPreset(p);
 }
 
+// --- C1 lean-infer in-process JNI contract: open, reset, scoreCandidates, nextLogits, cancel, close ---
+
 JNIEXPORT jboolean JNICALL
-Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadModel(
-    JNIEnv* env, jobject, jlong ptr, jstring gguf_path, jint threads) {
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeOpenModel(
+    JNIEnv* env, jobject, jlong ptr, jstring linfer_path, jstring tokenizer_path, jint threads, jint max_ctx) {
     auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
     if (!eng) return JNI_FALSE;
-    return eng->loadLanguageModel(jstrToStd(env, gguf_path), static_cast<int>(threads)) ? JNI_TRUE : JNI_FALSE;
+    return eng->openLanguageModel(
+        jstrToStd(env, linfer_path),
+        jstrToStd(env, tokenizer_path),
+        static_cast<int>(threads),
+        static_cast<int>(max_ctx)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadModel(
+    JNIEnv* env, jobject, jlong ptr, jstring linfer_path, jint threads) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return JNI_FALSE;
+    return eng->loadLanguageModel(jstrToStd(env, linfer_path), static_cast<int>(threads)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeResetModel(
+    JNIEnv*, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (eng) eng->resetLanguageModel();
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeCancelModel(
+    JNIEnv*, jobject, jlong ptr, jlong generation) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (eng) eng->cancelLanguageModel(generation > 0 ? static_cast<uint64_t>(generation) : 0ULL);
+}
+
+JNIEXPORT void JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeCloseModel(
+    JNIEnv*, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (eng) eng->closeLanguageModel();
+}
+
+JNIEXPORT jlong JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeNextGeneration(
+    JNIEnv*, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    return eng ? static_cast<jlong>(eng->nextLanguageModelGeneration()) : 0L;
 }
 
 JNIEXPORT jint JNICALL
@@ -139,6 +213,102 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeTokenizerProfile(JNIE
     auto* engine = reinterpret_cast<AutocorrectEngine*>(ptr);
     return engine ? engine->tokenizerProfile() : 0;
 }
+
+JNIEXPORT jstring JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeModelStatus(
+    JNIEnv* env, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return toJavaString(env, "lean-infer · unavailable");
+    return toJavaString(env, eng->languageModelStatus());
+}
+
+JNIEXPORT jstring JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeModelError(
+    JNIEnv* env, jobject, jlong ptr) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng) return toJavaString(env, "null engine");
+    return toJavaString(env, eng->languageModelError());
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeScoreCandidates(
+    JNIEnv* env, jobject, jlong ptr, jstring ctx, jobjectArray candidates, jint budget_ms, jlong generation) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng || !candidates) return toJFloatArray(env, {});
+    const jsize n = env->GetArrayLength(candidates);
+    if (n <= 0) return toJFloatArray(env, {});
+    bool ctx_ok = true;
+    const std::string context = jstrToStd(env, ctx, InputKind::LeftContext, &ctx_ok);
+    if (!ctx_ok) return toJFloatArray(env, {});
+
+    std::vector<std::string> cands;
+    cands.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        auto js = static_cast<jstring>(env->GetObjectArrayElement(candidates, i));
+        bool ok = true;
+        std::string w = jstrToStd(env, js, InputKind::Exact, &ok);
+        if (js) env->DeleteLocalRef(js);
+        if (!ok || w.empty()) return toJFloatArray(env, {});
+        cands.push_back(std::move(w));
+    }
+    ScoreOutcome out = ScoreOutcome::Skipped;
+    auto scores = eng->scoreCandidates(
+        context, cands, static_cast<int>(budget_ms), &out,
+        generation > 0 ? static_cast<uint64_t>(generation) : 0ULL);
+    if (out != ScoreOutcome::Complete || scores.size() != cands.size()) {
+        return toJFloatArray(env, {});
+    }
+    return toJFloatArray(env, scores);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeScoreBranches(
+    JNIEnv* env, jobject, jlong ptr, jintArray ctx_ids, jintArray flat_suffix_ids,
+    jintArray suffix_lengths, jint budget_ms, jlong generation) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng || !ctx_ids || !flat_suffix_ids || !suffix_lengths) return toJFloatArray(env, {});
+    auto prefix = unpackIntArray(env, ctx_ids);
+    auto flat = unpackIntArray(env, flat_suffix_ids);
+    auto lens = unpackIntArray(env, suffix_lengths);
+    if (prefix.empty() || lens.empty()) return toJFloatArray(env, {});
+
+    std::vector<std::vector<int32_t>> branches;
+    branches.reserve(lens.size());
+    size_t cursor = 0;
+    for (int32_t len : lens) {
+        if (len <= 0 || cursor + static_cast<size_t>(len) > flat.size()) return toJFloatArray(env, {});
+        branches.emplace_back(flat.begin() + static_cast<ptrdiff_t>(cursor),
+                              flat.begin() + static_cast<ptrdiff_t>(cursor + static_cast<size_t>(len)));
+        cursor += static_cast<size_t>(len);
+    }
+    if (cursor != flat.size()) return toJFloatArray(env, {});
+
+    ScoreOutcome out = ScoreOutcome::Skipped;
+    auto scores = eng->scoreCandidateBranches(
+        prefix, branches, static_cast<int>(budget_ms), &out,
+        generation > 0 ? static_cast<uint64_t>(generation) : 0ULL);
+    if (out != ScoreOutcome::Complete || scores.size() != branches.size()) {
+        return toJFloatArray(env, {});
+    }
+    return toJFloatArray(env, scores);
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeNextLogits(
+    JNIEnv* env, jobject, jlong ptr, jintArray ctx_ids, jint budget_ms, jlong generation) {
+    auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
+    if (!eng || !ctx_ids) return toJFloatArray(env, {});
+    auto prefix = unpackIntArray(env, ctx_ids);
+    if (prefix.empty()) return toJFloatArray(env, {});
+    ScoreOutcome out = ScoreOutcome::Skipped;
+    auto logits = eng->nextLogits(
+        prefix, static_cast<int>(budget_ms), &out,
+        generation > 0 ? static_cast<uint64_t>(generation) : 0ULL);
+    if (out != ScoreOutcome::Complete) return toJFloatArray(env, {});
+    return toJFloatArray(env, logits);
+}
+
+// --- Spatial calibration & IME text decision JNI entrypoints ---
 
 JNIEXPORT jboolean JNICALL
 Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeLoadCalibration(
@@ -177,8 +347,9 @@ Java_md_th0rgal_monolithkeyboard_engine_NativeEngine_nativeDecideOnCommit(
     auto* eng = reinterpret_cast<AutocorrectEngine*>(ptr);
     if (!eng) return toJStringArray(env, {});
     auto touches = unpackTouches(env, xs, ys, keys);
-    const auto typed = jstrToStd(env, raw);
-    if (typed.empty() && raw && env->GetStringLength(raw) > 0) return toJStringArray(env, {});
+    bool raw_ok = true;
+    const auto typed = jstrToStd(env, raw, InputKind::Exact, &raw_ok);
+    if (!raw_ok || (typed.empty() && raw && env->GetStringLength(raw) > 0)) return toJStringArray(env, {});
     auto dec = eng->decideOnCommit(static_cast<int>(display_id), typed, touches, jstrToStd(env, ctx, InputKind::LeftContext));
     std::vector<std::string> packed;
     packed.push_back(dec.commit_text);

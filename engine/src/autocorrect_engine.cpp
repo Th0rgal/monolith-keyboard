@@ -122,8 +122,17 @@ size_t AutocorrectEngine::loadShortcuts(const std::string& path) {
     return count;
 }
 
-bool AutocorrectEngine::loadLanguageModel(const std::string& gguf_path, int n_threads) {
-    return reranker_.loadModel(gguf_path, n_threads, /*n_ctx=*/128);
+bool AutocorrectEngine::openLanguageModel(
+    const std::string& linfer_path,
+    const std::string& tokenizer_path,
+    int n_threads,
+    int max_ctx) {
+    return scorer_.open(linfer_path, tokenizer_path, n_threads, max_ctx);
+}
+
+void AutocorrectEngine::resetLanguageModel() {
+    scorer_.reset();
+    fr_affinity_ = 0.0f;
 }
 
 bool AutocorrectEngine::loadSpatialCalibration(int display_id, const std::string& json_text) {
@@ -349,9 +358,9 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         };
 
         bool should_accent_a = false;
-        if (reranker_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
-            auto scores = reranker_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms,
-                                                    &dec.score_outcome);
+        if (scorer_.isLoaded() && fr_affinity_ >= -0.05f && !isAvoirSubject(prev)) {
+            auto scores = scorer_.scoreCandidates(context_before, {raw_typed, accented}, cfg_.lm_budget_ms,
+                                                  &dec.score_outcome);
             if (scores.size() == 2 && scores[1] > scores[0] + 0.35f) {
                 should_accent_a = true;
             }
@@ -413,12 +422,12 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     });
     if (raw_is_exact && !has_raw) return dec;
     bool scored = false;
-    if (reranker_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
+    if (scorer_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
         Lexicon::foldAscii(raw_typed).size() > 2) {
         std::vector<std::string> cand_words;
         cand_words.reserve(cands.size());
         for (const auto& c : cands) cand_words.push_back(shape.matchCasing(c.word));
-        auto lm_scores = reranker_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &dec.score_outcome);
+        auto lm_scores = scorer_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &dec.score_outcome);
         if (lm_scores.size() == cands.size()) {
             scored = true;
             for (size_t i = 0; i < cands.size(); ++i) {
@@ -595,8 +604,9 @@ CommitDecision AutocorrectEngine::decideOnCommit(
 
 std::vector<std::string> AutocorrectEngine::predictNextWords(const std::string& context_before, int top_k) {
     updateLanguageAffinity(context_before);
-    if (reranker_.isLoaded()) {
-        auto preds = reranker_.predictNextWords(context_before, top_k);
+    if (scorer_.isLoaded() && cfg_.lm_budget_ms > 0) {
+        const int next_budget = std::max(cfg_.lm_budget_ms, 200);
+        auto preds = scorer_.predictNextWords(context_before, top_k, &lexicon_, next_budget);
         std::vector<std::string> out;
         out.reserve(preds.size());
         for (auto& p : preds) out.push_back(std::move(p.first));

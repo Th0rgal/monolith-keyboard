@@ -25,6 +25,7 @@ data class CommitResult(
 
 class NativeEngine(ime: Boolean = false) {
     private val lock = ReentrantLock()
+    private val cancelLock = ReentrantLock()
     @Volatile private var closed = false
     @Volatile private var status = "Initialisation"
     @Volatile private var preset = 1
@@ -59,7 +60,7 @@ class NativeEngine(ime: Boolean = false) {
 
     /**
      * Lightweight initialization for SpellCheckerService: loads only the binary lexicon
-     * and personal dictionary (<3 MiB RAM, no 35 MiB GGUF Transformer loaded).
+     * and personal dictionary (<3 MiB RAM, no neural .linfer pack loaded).
      */
     fun initializeLexiconOnly(context: Context) = access(Unit, wait = true) {
         val filesDir = context.filesDir
@@ -97,41 +98,133 @@ class NativeEngine(ime: Boolean = false) {
             }
         }
 
-        // Load bilingual FR/EN Transformer GGUF (prefer user-updated file in filesDir, else bundled asset)
-        val userGguf = File(filesDir, "monolith-bilingual-fr-en.gguf")
-        if (!userGguf.exists()) {
-            // Check bundled asset (Q4_K_M or Q8_0)
-            val assets = context.assets.list("")?.toSet().orEmpty()
+        // Stage bundled lean-infer v2 .linfer pack and tokenizer.json if present in APK assets
+        val assets = context.assets.list("")?.toSet().orEmpty()
+        val tokFile = File(filesDir, TOKENIZER_FILE_NAME)
+        if (!tokFile.exists() && TOKENIZER_FILE_NAME in assets) {
+            copyAssetIfNeeded(context, TOKENIZER_FILE_NAME, tokFile)
+        }
+        val linferFile = File(filesDir, DEFAULT_LINFER_FILE_NAME)
+        if (!linferFile.exists()) {
             val bundled = when {
-                "monolith-bilingual-fr-en-q8_0.gguf" in assets -> "monolith-bilingual-fr-en-q8_0.gguf"
-                "monolith-bilingual-fr-en-q4_k_m.gguf" in assets -> "monolith-bilingual-fr-en-q4_k_m.gguf"
+                DEFAULT_LINFER_FILE_NAME in assets -> DEFAULT_LINFER_FILE_NAME
+                FALLBACK_F32_LINFER_FILE_NAME in assets -> FALLBACK_F32_LINFER_FILE_NAME
                 else -> null
             }
             if (bundled != null) {
-                copyAssetIfNeeded(context, bundled, userGguf)
+                copyAssetIfNeeded(context, bundled, linferFile)
             }
         }
-        reloadLanguageModel(userGguf)
+        openLanguageModel(linferFile, tokFile.takeIf { it.isFile })
         Unit
     }
 
-    fun reloadLanguageModel(ggufFile: File): Boolean = access(false, wait = true) {
-        status = "Chargement du modèle"
+    /**
+     * C1 lean-infer in-process contract: `open`, `reset`, `scoreCandidates`, `nextLogits`, `cancel`, `close`.
+     */
+    fun openLanguageModel(
+        linferFile: File,
+        tokenizerFile: File? = null,
+        threads: Int = DEFAULT_CPU_THREADS,
+        maxCtx: Int = DEFAULT_MAX_CTX
+    ): Boolean = access(false, wait = true) {
+        status = "lean-infer · Chargement du modèle"
         loadedPath = null
-        val ok = nativeLoadModel(ptr, ggufFile.absolutePath, 4)
+        val tokPath = tokenizerFile?.absolutePath.orEmpty()
+        val ok = nativeOpenModel(ptr, linferFile.absolutePath, tokPath, threads, maxCtx)
         status = when {
-            ok -> "llama.cpp · CPU · profil tokenizer v${nativeTokenizerProfile(ptr)}"
-            !ggufFile.isFile -> "Modèle absent"
-            !ggufFile.canRead() -> "Modèle illisible"
-            else -> "Échec de chargement ou modèle incompatible"
+            ok -> nativeModelStatus(ptr)
+            !linferFile.isFile -> "lean-infer · Modèle .linfer absent (mode lexique)"
+            !linferFile.canRead() -> "lean-infer · Modèle .linfer illisible (mode lexique)"
+            else -> {
+                val err = nativeModelError(ptr).ifBlank { "modèle incompatible" }
+                "lean-infer · Échec ($err) · mode lexique"
+            }
         }
-        if (ok) loadedPath = ggufFile.absolutePath
+        if (ok) loadedPath = linferFile.absolutePath
         ok && !closed
     }
 
+    fun reloadLanguageModel(linferFile: File): Boolean = openLanguageModel(linferFile)
+
+    fun resetLanguageModel() {
+        cancelLanguageModel(0L)
+        access(Unit, wait = true) {
+            nativeResetModel(ptr)
+        }
+    }
+
+    fun cancelLanguageModel(generation: Long = 0L) {
+        if (closed) return
+        cancelLock.lock()
+        try {
+            if (!closed && ptr != 0L) {
+                nativeCancelModel(ptr, generation)
+            }
+        } finally {
+            cancelLock.unlock()
+        }
+    }
+
+    fun closeLanguageModel() {
+        cancelLanguageModel(0L)
+        access(Unit, wait = true) {
+            nativeCloseModel(ptr)
+            loadedPath = null
+            status = "lean-infer · Déchargé (mode lexique)"
+        }
+    }
+
+    fun nextGeneration(): Long = access(0L) {
+        nativeNextGeneration(ptr)
+    }
+
+    fun scoreCandidates(
+        contextBefore: String,
+        candidates: List<String>,
+        maxBudgetMs: Int = 22,
+        generation: Long = 0L
+    ): FloatArray = access(FloatArray(0)) {
+        if (candidates.isEmpty()) return@access FloatArray(0)
+        nativeScoreCandidates(ptr, contextBefore, candidates.toTypedArray(), maxBudgetMs, generation)
+    }
+
+    fun scoreCandidateBranches(
+        contextIds: IntArray,
+        branchSuffixes: List<IntArray>,
+        maxBudgetMs: Int = 22,
+        generation: Long = 0L
+    ): FloatArray = access(FloatArray(0)) {
+        if (contextIds.isEmpty() || branchSuffixes.isEmpty()) return@access FloatArray(0)
+        val lengths = IntArray(branchSuffixes.size)
+        var total = 0
+        for (i in branchSuffixes.indices) {
+            val len = branchSuffixes[i].size
+            if (len <= 0) return@access FloatArray(0)
+            lengths[i] = len
+            total += len
+        }
+        val flat = IntArray(total)
+        var cursor = 0
+        for (suf in branchSuffixes) {
+            System.arraycopy(suf, 0, flat, cursor, suf.size)
+            cursor += suf.size
+        }
+        nativeScoreBranches(ptr, contextIds, flat, lengths, maxBudgetMs, generation)
+    }
+
+    fun nextLogits(
+        contextIds: IntArray,
+        maxBudgetMs: Int = 22,
+        generation: Long = 0L
+    ): FloatArray = access(FloatArray(0)) {
+        if (contextIds.isEmpty()) return@access FloatArray(0)
+        nativeNextLogits(ptr, contextIds, maxBudgetMs, generation)
+    }
+
     /**
-     * Hot-reloads updated calibration, personal dictionary, shortcuts, and GGUF model
-     * downloaded by SparkSyncWorker without restarting the IME service.
+     * Hot-reloads updated calibration, personal dictionary, shortcuts, and local .linfer model
+     * without restarting the IME service.
      */
     fun hotReloadArtifacts(context: Context) = access(Unit, wait = true) {
         val filesDir = context.filesDir
@@ -151,8 +244,9 @@ class NativeEngine(ime: Boolean = false) {
                 nativeLoadCalibration(ptr, displayId, calFile.readText())
             }
         }
-        val userGguf = File(filesDir, "monolith-bilingual-fr-en.gguf")
-        reloadLanguageModel(userGguf)
+        val tokFile = File(filesDir, TOKENIZER_FILE_NAME).takeIf { it.isFile }
+        val linferFile = File(filesDir, DEFAULT_LINFER_FILE_NAME)
+        openLanguageModel(linferFile, tokFile)
         Unit
     }
 
@@ -235,11 +329,24 @@ class NativeEngine(ime: Boolean = false) {
     fun destroy() {
         closed = true
         activeIme.compareAndSet(this, null)
-        if (lock.isHeldByCurrentThread || !lock.tryLock()) return
+        cancelLock.lock()
         try {
             if (ptr != 0L) {
-                nativeDestroy(ptr)
-                ptr = 0L
+                nativeCancelModel(ptr, 0L)
+            }
+        } finally {
+            cancelLock.unlock()
+        }
+        if (lock.isHeldByCurrentThread || !lock.tryLock()) return
+        try {
+            cancelLock.lock()
+            try {
+                if (ptr != 0L) {
+                    nativeDestroy(ptr)
+                    ptr = 0L
+                }
+            } finally {
+                cancelLock.unlock()
             }
             loadedPath = null
         } finally {
@@ -286,8 +393,27 @@ class NativeEngine(ime: Boolean = false) {
     private external fun nativeLoadPersonalDict(ptr: Long, path: String): Int
     private external fun nativeLoadShortcuts(ptr: Long, path: String): Int
     private external fun nativeSetSubtlety(ptr: Long, preset: Int)
-    private external fun nativeLoadModel(ptr: Long, ggufPath: String, threads: Int): Boolean
+    private external fun nativeOpenModel(
+        ptr: Long, linferPath: String, tokenizerPath: String, threads: Int, maxCtx: Int
+    ): Boolean
+    private external fun nativeLoadModel(ptr: Long, linferPath: String, threads: Int): Boolean
+    private external fun nativeResetModel(ptr: Long)
+    private external fun nativeCancelModel(ptr: Long, generation: Long)
+    private external fun nativeCloseModel(ptr: Long)
+    private external fun nativeNextGeneration(ptr: Long): Long
     private external fun nativeTokenizerProfile(ptr: Long): Int
+    private external fun nativeModelStatus(ptr: Long): String
+    private external fun nativeModelError(ptr: Long): String
+    private external fun nativeScoreCandidates(
+        ptr: Long, ctx: String, candidates: Array<String>, budgetMs: Int, generation: Long
+    ): FloatArray
+    private external fun nativeScoreBranches(
+        ptr: Long, ctxIds: IntArray, flatSuffixIds: IntArray, suffixLengths: IntArray,
+        budgetMs: Int, generation: Long
+    ): FloatArray
+    private external fun nativeNextLogits(
+        ptr: Long, ctxIds: IntArray, budgetMs: Int, generation: Long
+    ): FloatArray
     private external fun nativeLoadCalibration(ptr: Long, displayId: Int, json: String): Boolean
     private external fun nativeExportCalibration(ptr: Long, displayId: Int): String
     private external fun nativeSuggestWhileTyping(
@@ -308,6 +434,12 @@ class NativeEngine(ime: Boolean = false) {
     private external fun nativeAddPersonalWord(ptr: Long, word: String)
 
     companion object {
+        const val DEFAULT_LINFER_FILE_NAME = "monolith-v2-hq8.linfer"
+        const val FALLBACK_F32_LINFER_FILE_NAME = "monolith-v2-f32.linfer"
+        const val TOKENIZER_FILE_NAME = "tokenizer.json"
+        const val DEFAULT_CPU_THREADS = 1
+        const val DEFAULT_MAX_CTX = 128
+
         private val activeIme = AtomicReference<NativeEngine?>()
         fun imeStatus(): String = activeIme.get()?.status ?: "Clavier non initialisé"
         private const val TAG = "MonolithEngine"
