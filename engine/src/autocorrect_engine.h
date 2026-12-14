@@ -143,6 +143,7 @@ public:
 
     bool loadSpatialCalibration(int display_id, const std::string& json_text);
     std::string exportSpatialCalibration(int display_id) const;
+    void resetSpatialCalibration(int display_id) { spatialFor(display_id) = SpatialModel(); }
 
     void setConfig(const SubtletyConfig& cfg) { cfg_ = cfg; }
     void setSubtletyPreset(SubtletyPreset preset) { cfg_ = SubtletyConfig::forPreset(preset); }
@@ -152,6 +153,7 @@ public:
     bool useLearnedRanker() const { return use_learned_ranker_; }
     bool loadRankerWeights(const std::string& json_text) { return ranker_.loadWeightsJson(json_text); }
     bool loadRankerWeightsFile(const std::string& path) { return ranker_.loadWeightsFile(path); }
+    void resetRankerWeights() { ranker_.resetToDefaultWeights(); }
     std::string exportRankerWeights() const { return ranker_.exportWeightsJson(); }
     CandidateRanker& ranker() { return ranker_; }
     const CandidateRanker& ranker() const { return ranker_; }

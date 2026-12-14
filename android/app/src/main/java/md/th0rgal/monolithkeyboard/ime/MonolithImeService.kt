@@ -50,8 +50,9 @@ import kotlin.math.max
 import md.th0rgal.monolithkeyboard.R
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.engine.TouchSample
+import md.th0rgal.monolithkeyboard.telemetry.LocalPersonalizationScheduler
+import md.th0rgal.monolithkeyboard.telemetry.PersonalizationAbortCode
 import md.th0rgal.monolithkeyboard.telemetry.PrivacyGuard
-import md.th0rgal.monolithkeyboard.telemetry.SparkSyncWorker
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
 
 /**
@@ -82,7 +83,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == SparkSyncWorker.KEY_ARTIFACTS_REVISION) {
+        if (key == LocalPersonalizationScheduler.KEY_ARTIFACTS_REVISION) {
             scope.launch(Dispatchers.IO) {
                 engine.hotReloadArtifacts(applicationContext)
                 mainHandler.post { updateSpacebarBadge() }
@@ -168,10 +169,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             engine.initializeAssets(applicationContext)
             mainHandler.post { updateSpacebarBadge() }
         }
-        SparkSyncWorker.scheduleNightly(applicationContext)
+        LocalPersonalizationScheduler.syncSchedule(applicationContext)
     }
 
     override fun onDestroy() {
+        inputViewActive = false
         keyboardView?.dismissKeyPreviews()
         hideSelectionToolbar()
         selectionToolbar = null
@@ -593,6 +595,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        inputViewActive = true
+        LocalPersonalizationScheduler.activeRunnerEngine.get()
+            ?.setPersonalizationAbortFlag(PersonalizationAbortCode.USER_ACTIVE.code)
         // Never wipe Bitwarden/Passkey inline suggestions when the input view opens or rebinds
         configureForEditorInfo(info, clearInline = false)
         requestCursorAnchorUpdates()
@@ -921,6 +926,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onWindowHidden() {
         super.onWindowHidden()
+        inputViewActive = false
         keyboardView?.dismissKeyPreviews()
         hideSelectionToolbar()
         if (!hasFreshInlineResponse()) {
@@ -930,6 +936,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        inputViewActive = false
         keyboardView?.dismissKeyPreviews()
         hideSelectionToolbar()
     }
@@ -945,7 +952,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     private fun applyPreferences() {
         haptics.enabled = prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
         haptics.strength = prefs.getFloat(KEY_HAPTIC_STRENGTH, 0.45f)
-        telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, true)
+        telemetry.enabled = prefs.getBoolean(KEY_TELEMETRY_ENABLED, false)
         doubleSpacePeriodEnabled = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true)
         autocorrectEnabled = InputFieldPolicy.supportsAutocorrect(currentInputMode, currentInputEditorInfo) &&
             prefs.getBoolean(KEY_AUTOCORRECT_ENABLED, true)
@@ -1582,6 +1589,11 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     private fun saveCalibrationAsync() {
+        if (!prefs.getBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, false) ||
+            !prefs.getBoolean(KEY_TELEMETRY_ENABLED, false)
+        ) {
+            return
+        }
         scope.launch {
             try {
                 engine.saveCalibration(applicationContext, 0)
@@ -1592,6 +1604,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
     }
 
     companion object {
+        @Volatile private var inputViewActive: Boolean = false
+        fun isInputViewCurrentlyActive(): Boolean = inputViewActive
+
         private const val TAG_INLINE = "MonolithInline"
         private const val BITWARDEN_PACKAGE = "com.x8bit.bitwarden"
         private const val MAX_INLINE_SUGGESTIONS = 6
