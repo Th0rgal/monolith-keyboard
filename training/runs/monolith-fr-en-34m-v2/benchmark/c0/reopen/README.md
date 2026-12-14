@@ -30,3 +30,32 @@ the [baseline](../razr/). These device checks are capture notes.
 Run `sha256sum -c SHA256SUMS && python3 -B -m unittest -v test_reopen` here
 to verify retained files, validate both IME and editor state and recompute
 the timing summary offline. The offline checks do not contact a device.
+
+## Folded Razr · display 1 · 2026-12-14 UTC
+
+**The original positive-inset test remains incomplete.** The first attempt
+(`outer/incomplete.txt`) retained the field but never saw a qualifying inset.
+Another attempt lacked an editor response (`outer/no-editor.txt`). A launch
+trace and a subsequent wait reached Motorola’s external-display approval
+activity without a usable sample. On retry the original editor launched
+(`outer/inset.txt`). The IME reported input shown and window visible, but
+the editor timed out with zero completed cycles. Window Manager showed a
+visible IME source from (0,923) to (1080,923), a zero-height rectangle.
+
+A separate [probe](outer/Probe.java) using the same manifest and build procedure
+recorded the first frame reporting WindowInsets.isVisible for the IME and
+sampled the bottom inset independently. APK SHA-256 was
+`66d1ad4e4b16cafd3475a7b1688ed31b3f64324dd40402c9d5ae59981447fd84`.
+The host launched on display 1 with CLOSED_HALL posture and polled once per
+second until completion. The editor measured elapsed nanoseconds internally.
+All six hide/show cycles preserved the synthetic field, focus and selection at
+sampled checks. In [the final observation](outer/flag.txt) the visibility flag
+took 33.563–34.347 ms, median 33.846 ms. All six bottom insets were zero.
+This cannot establish rendered keyboard height, usable keys or word timing.
+Do not compare this median with the display 0 positive-inset median.
+
+At the endpoints the keyboard PID was stable and thermal status was 0.
+The temporary editor was removed, its absence verified, and Monolith remained
+the default with the same APK hash. The text files contain filtered status
+lines only. The offline checks reject every outer capture as a positive-inset
+result and verify the separate flag statistic.
