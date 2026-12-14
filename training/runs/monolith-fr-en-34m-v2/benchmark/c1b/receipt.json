@@ -1,0 +1,73 @@
+{
+  "checkpoint": "C1b",
+  "base_commit": "9302bed963af8328483f2ef4885f52114787afd2",
+  "lean_infer_pin": "7ff756ed72b0788fbdba0c1bf02309bdbe13c480",
+  "lean_version": "4.36.0",
+  "lean_plugin": "engine/lean/MonolithLlama.lean",
+  "artifacts": {
+    "source_safetensors_sha256": "e6915ab6037b7cd6ed3dc75cb94178bc974396aa136301febbdf054512a9fa63",
+    "raw_tensor_payload_sha256": "fcc34872b413c34d2f5b9891fbfd3766ce7604fd3d25202ffb4744c9cb2349e0",
+    "staged_safetensors_sha256": "3086526356330ed690deb4d5ac02549eb648ed82e37da7e1c68bddcea1fb570a",
+    "tokenizer_json_sha256": "8f704c735db3cd85ac7b0832fcb1440e337868c800c2bd0df032973ffbd090a9",
+    "lexicon_bin_sha256": "8e2d41942c93a19f58bc2d1613bef543fbf31c1349f8104a5f7ddda7f33dc1b3",
+    "monolith_v2_f32_linfer": {
+      "sha256": "4e1b675890deaae208950c037cee95610f4de90112c1e17bd66ad5cb94d6ce87",
+      "file_bytes": 134266880,
+      "data_offset": 12288,
+      "payload_bytes": 134252544,
+      "banks": 1,
+      "tensors": 74,
+      "linfer_pack_inspect_verified": true
+    },
+    "monolith_v2_hq8_linfer": {
+      "sha256": "e14ea2e8414df81276c2903df1505c81588f315d6490b2eb94153f351dc9759e",
+      "file_bytes": 34652160,
+      "data_offset": 12288,
+      "payload_bytes": 34637824,
+      "banks": 1,
+      "tensors": 74,
+      "linfer_pack_inspect_verified": true
+    },
+    "mini_2tensor_lean_vs_cpp_packer_sha256": "bfb8429f8c2b35ec936ddaa9ae41d56af2f8b6749ddea162f491c4a819e9ef62"
+  },
+  "parity_and_gates": {
+    "hf_token_id_probes": {
+      "exact_matches": 540,
+      "total": 540,
+      "ordinary": 528,
+      "nfd": 4,
+      "literal_special": 8
+    },
+    "layer_by_layer_f32_vs_fp64_safetensors": {
+      "embed_max_abs_err": 0.0,
+      "layers_0_to_7_max_abs_err": 0.000004,
+      "final_norm_and_top16_logits_max_abs_err": 0.000001
+    },
+    "transformers_eval_summary_36_continuations": {
+      "f32_mae_nats": 0.00115963,
+      "f32_max_abs_err_nats": 0.00365734,
+      "f32_top1_accuracy": "12/12",
+      "hq8_vs_f32_mae_nats": 0.0496908,
+      "hq8_vs_f32_max_abs_err_nats": 0.160875,
+      "hq8_top1_accuracy": "12/12"
+    },
+    "kv_cache_and_branch_invariance": {
+      "cold_prefill_vs_3step_incremental_kv_max_diff": 0.0,
+      "shared_prefix_branch_trie_vs_isolated_full_seq_max_diff": 0.0
+    },
+    "native_suites": {
+      "linfer_parity_test": "33/33",
+      "engine_test_lexicon_only": "86/86",
+      "engine_test_v2_f32_linfer": "104/104",
+      "engine_test_v2_hq8_linfer": "104/104",
+      "jni_java_xcheck_jni": "PASS",
+      "kotlin_lifecycle_xcheck_jni": "PASS"
+    },
+    "arm64_host_latency_1thread_sdot_trie_ms": {
+      "warm_commit_12cand_p50": 5.589,
+      "warm_commit_12cand_p95": 9.882,
+      "cold_prefill_next_p50": 5.156,
+      "cold_prefill_next_p95": 6.704
+    }
+  }
+}

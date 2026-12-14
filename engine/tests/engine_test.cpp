@@ -25,7 +25,7 @@ static void check(bool cond, const std::string& msg) {
 
 int main(int argc, char** argv) {
     std::string lex_path = (argc > 1) ? argv[1] : "../android/app/src/main/assets/monolith_lexicon.bin";
-    std::string gguf_path = (argc > 2) ? argv[2] : "";
+    std::string linfer_path = (argc > 2) ? argv[2] : "";
 
     AutocorrectEngine eng;
     check(eng.loadLexicon(lex_path), "Load binary bilingual FR+EN+Tech lexicon");
@@ -74,9 +74,9 @@ int main(int argc, char** argv) {
     }
 
     bool has_lm = false;
-    if (!gguf_path.empty()) {
-        has_lm = eng.loadLanguageModel(gguf_path, 4);
-        check(has_lm, "Load GGUF bilingual Transformer model: " + gguf_path);
+    if (!linfer_path.empty()) {
+        has_lm = eng.loadLanguageModel(linfer_path, 2);
+        check(has_lm, "Load lean-infer v2 bilingual Transformer model: " + linfer_path);
         if (!has_lm) return 1;
     }
 
@@ -314,23 +314,23 @@ int main(int argc, char** argv) {
         check(eng2.loadSpatialCalibration(0, after0), "Reload serialized spatial calibration JSON");
     }
 
-    // 9. Neural Transformer contextual tests (run when GGUF is supplied!)
+    // 9. Neural Transformer contextual tests (run when .linfer pack is supplied!)
     if (has_lm) {
         auto next_fr = eng.predictNextWords("je trouve le clavier beaucoup plus ", 3);
-        check(!next_fr.empty(), "GGUF next-word prediction (FR) returns candidates: " +
+        check(!next_fr.empty(), "lean-infer next-word prediction (FR) returns candidates: " +
                                     (next_fr.empty() ? "" : next_fr[0]));
 
         auto next_en = eng.predictNextWords("I think this keyboard feels much ", 3);
-        check(!next_en.empty(), "GGUF next-word prediction (EN) returns candidates: " +
+        check(!next_en.empty(), "lean-infer next-word prediction (EN) returns candidates: " +
                                     (next_en.empty() ? "" : next_en[0]));
 
         auto ctx_fr = eng.decideOnCommit(0, "ageable", {}, "je trouve ce clavier vraiment très ");
         check(ctx_fr.was_autocorrected && ctx_fr.commit_text == "agréable",
-              "GGUF contextual FR correction: ageable -> " + ctx_fr.commit_text);
+              "lean-infer contextual FR correction: ageable -> " + ctx_fr.commit_text);
 
         auto ctx_en = eng.decideOnCommit(0, "bettre", {}, "this new keyboard is much ");
         check(ctx_en.was_autocorrected && ctx_en.commit_text == "better",
-              "GGUF contextual EN correction: bettre -> " + ctx_en.commit_text);
+              "lean-infer contextual EN correction: bettre -> " + ctx_en.commit_text);
     }
 
     {
@@ -353,8 +353,8 @@ int main(int argc, char** argv) {
         check(eng.decideOnCommit(0, "ca", {}, "oui ").commit_text == "ca", "Personal word beats accent rule");
     }
     if (has_lm) {
-        LlamaReranker scorer;
-        check(scorer.loadModel(gguf_path), "Load isolated scorer");
+        LinferScorer scorer;
+        check(scorer.loadModel(linfer_path), "Load isolated lean-infer scorer");
         const std::string context = "je préfère ";
         const std::vector<std::string> words = {"l'autocorrection", "clavier", "télémétrie"};
         ScoreOutcome outcome = ScoreOutcome::Skipped;
@@ -380,11 +380,11 @@ int main(int argc, char** argv) {
         check(comparable, "NFC, reversed order, singleton and prediction cache parity within 0.01 nat");
         check(!scorer.loadModel(lex_path) && !scorer.isLoaded() && scorer.scoreCandidates(context, words).empty(),
               "Invalid replacement disables old model");
-        check(scorer.loadModel(gguf_path) && scorer.scoreCandidates(context, words, 2000).size() == words.size(),
+        check(scorer.loadModel(linfer_path) && scorer.scoreCandidates(context, words, 2000).size() == words.size(),
               "Reload after failed swap");
         AutocorrectEngine fallback;
         AutocorrectEngine control;
-        check(fallback.loadLexicon(lex_path) && control.loadLexicon(lex_path) && fallback.loadLanguageModel(gguf_path),
+        check(fallback.loadLexicon(lex_path) && control.loadLexicon(lex_path) && fallback.loadLanguageModel(linfer_path),
               "Initialize paired fallback engines");
         auto config = fallback.config();
         config.lm_budget_ms = 0;
@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
                       std::chrono::steady_clock::now() - t0)
                       .count();
         double avg_ms = static_cast<double>(us) / (N * 1000.0);
-        std::cout << "[BENCH] Average commit decision latency (" << (has_lm ? "with GGUF LM" : "lexicon-only")
+        std::cout << "[BENCH] Average commit decision latency (" << (has_lm ? "with lean-infer LM" : "lexicon-only")
                   << "): " << avg_ms << " ms\n";
         check(avg_ms < (has_lm ? 60.0 : 15.0), "Latency within real-time budget");
     }

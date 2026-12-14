@@ -585,6 +585,9 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         cursorUpdatesRequested = false
         selStart = -1
         selEnd = -1
+        if (!restarting || switchedPackage || !PrivacyGuard.isSafeToLog(attribute)) {
+            scope.launch(Dispatchers.Default) { engine.resetLanguageModel() }
+        }
         configureForEditorInfo(attribute, clearInline = switchedPackage)
     }
 
@@ -897,6 +900,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         fieldAllowsLearning = false
         spaceTarget = null
         clearSuggestions()
+        scope.launch(Dispatchers.Default) { engine.resetLanguageModel() }
         super.onFinishInput()
         hasActiveSelection = false
         pendingBulkUndo = null
@@ -932,6 +936,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        scope.launch(Dispatchers.Default) { engine.resetLanguageModel() }
         val profile = DisplayProfile.forContext(this, currentDisplay())
         currentDisplayId = profile.displayId
         keyboardView?.updateProfile(profile)

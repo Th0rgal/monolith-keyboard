@@ -1,11 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "lexicon.h"
-#include "llama_reranker.h"
+#include "linfer_scorer.h"
 #include "spatial_model.h"
 
 namespace monolith {
@@ -78,9 +79,54 @@ public:
     size_t loadShortcuts(const std::string& path);
     void addShortcut(const std::string& trigger, const std::string& expansion);
 
-    bool loadLanguageModel(const std::string& gguf_path, int n_threads = 4);
-    bool isLanguageModelLoaded() const { return reranker_.isLoaded(); }
-    int tokenizerProfile() const { return reranker_.tokenizerProfile(); }
+    // C1 in-process lean-infer lifecycle & scoring contract:
+    // open, reset, scoreCandidates, nextLogits, cancel, close
+    bool openLanguageModel(const std::string& linfer_path,
+                           const std::string& tokenizer_path = "",
+                           int n_threads = 1,
+                           int max_ctx = 128);
+    bool loadLanguageModel(const std::string& linfer_path, int n_threads = 1) {
+        return openLanguageModel(linfer_path, "", n_threads, 128);
+    }
+    void resetLanguageModel();
+    void cancelLanguageModel(uint64_t generation = 0) { scorer_.cancel(generation); }
+    void closeLanguageModel() { scorer_.close(); }
+    uint64_t nextLanguageModelGeneration() { return scorer_.nextGeneration(); }
+
+    bool isLanguageModelLoaded() const { return scorer_.isLoaded(); }
+    int tokenizerProfile() const { return scorer_.tokenizerProfile(); }
+    std::string languageModelStatus() const { return scorer_.statusSummary(); }
+    std::string languageModelError() const { return scorer_.lastError(); }
+    std::string languageModelPackSha256() const { return scorer_.packSha256(); }
+    std::string languageModelTokenizerSha256() const { return scorer_.tokenizerSha256(); }
+
+    std::vector<float> scoreCandidates(
+        const std::string& context_prefix,
+        const std::vector<std::string>& candidates,
+        int max_budget_ms = 22,
+        ScoreOutcome* outcome = nullptr,
+        uint64_t generation = 0) {
+        return scorer_.scoreCandidates(context_prefix, candidates, max_budget_ms, outcome, generation);
+    }
+
+    std::vector<float> scoreCandidateBranches(
+        const std::vector<int32_t>& context_ids,
+        const std::vector<std::vector<int32_t>>& branch_suffixes,
+        int max_budget_ms = 22,
+        ScoreOutcome* outcome = nullptr,
+        uint64_t generation = 0) {
+        return scorer_.scoreCandidateBranches(context_ids, branch_suffixes, max_budget_ms, outcome, generation);
+    }
+
+    std::vector<float> nextLogits(
+        const std::vector<int32_t>& context_ids,
+        int max_budget_ms = 22,
+        ScoreOutcome* outcome = nullptr,
+        uint64_t generation = 0) {
+        return scorer_.nextLogits(context_ids, max_budget_ms, outcome, generation);
+    }
+
+    const LinferScorer& scorer() const { return scorer_; }
 
     bool loadSpatialCalibration(int display_id, const std::string& json_text);
     std::string exportSpatialCalibration(int display_id) const;
@@ -119,7 +165,7 @@ private:
     Lexicon lexicon_;
     SpatialModel spatial_d0_;  // Razr 60 Ultra inner display (Display #0)
     SpatialModel spatial_d1_;  // Razr 60 Ultra cover display (Display #1)
-    LlamaReranker reranker_;
+    LinferScorer scorer_;
     SubtletyConfig cfg_;
     std::unordered_map<std::string, std::string> shortcuts_;
 
