@@ -12,10 +12,14 @@ set(MONOLITH_CORE_SRCS
     src/lexicon.cpp
     src/linfer_tokenizer.cpp
     src/linfer_scorer.cpp
+    src/candidate_ranker.cpp
     src/autocorrect_engine.cpp
 )
 
 add_library(monolith_core STATIC ${MONOLITH_CORE_SRCS})
+if(NOT MSVC)
+    set_source_files_properties(src/candidate_ranker.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 if(ANDROID)
     target_link_libraries(monolith_core PUBLIC icu)
 else()
@@ -43,4 +47,12 @@ if(MONOLITH_BUILD_TESTS)
 
     add_executable(monolith_linfer_parity_test tests/linfer_parity_test.cpp)
     target_link_libraries(monolith_linfer_parity_test PRIVATE monolith_core)
+
+    add_executable(monolith_ranker_parity_test tests/ranker_parity_test.cpp)
+    target_link_libraries(monolith_ranker_parity_test PRIVATE monolith_core)
+
+    add_executable(monolith_c2_c3_runner ../tools/c2_c3_runner.cpp)
+    target_link_libraries(monolith_c2_c3_runner PRIVATE monolith_core)
+
+    add_executable(monolith_train_c3_fast ../tools/train_c3_fast.cpp)
 endif()

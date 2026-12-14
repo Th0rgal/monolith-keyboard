@@ -98,6 +98,12 @@ class NativeEngine(ime: Boolean = false) {
             }
         }
 
+        // Load optional C3/C5 ranker weights override if present (compiled-in C3 defaults remain active otherwise)
+        val rankerFile = File(filesDir, RANKER_WEIGHTS_FILE_NAME)
+        if (rankerFile.isFile) {
+            nativeLoadRankerWeights(ptr, rankerFile.readText())
+        }
+
         // Stage bundled lean-infer v2 .linfer pack and tokenizer.json if present in APK assets
         val assets = context.assets.list("")?.toSet().orEmpty()
         val tokFile = File(filesDir, TOKENIZER_FILE_NAME)
@@ -244,6 +250,10 @@ class NativeEngine(ime: Boolean = false) {
                 nativeLoadCalibration(ptr, displayId, calFile.readText())
             }
         }
+        val rankerFile = File(filesDir, RANKER_WEIGHTS_FILE_NAME)
+        if (rankerFile.isFile) {
+            nativeLoadRankerWeights(ptr, rankerFile.readText())
+        }
         val tokFile = File(filesDir, TOKENIZER_FILE_NAME).takeIf { it.isFile }
         val linferFile = File(filesDir, DEFAULT_LINFER_FILE_NAME)
         openLanguageModel(linferFile, tokFile)
@@ -324,6 +334,14 @@ class NativeEngine(ime: Boolean = false) {
 
     fun exportCalibrationJson(displayId: Int): String = access("{}") {
         nativeExportCalibration(ptr, displayId)
+    }
+
+    fun loadRankerWeightsJson(json: String): Boolean = access(false, wait = true) {
+        nativeLoadRankerWeights(ptr, json)
+    }
+
+    fun exportRankerWeightsJson(): String = access("{}") {
+        nativeExportRankerWeights(ptr)
     }
 
     fun destroy() {
@@ -416,6 +434,8 @@ class NativeEngine(ime: Boolean = false) {
     ): FloatArray
     private external fun nativeLoadCalibration(ptr: Long, displayId: Int, json: String): Boolean
     private external fun nativeExportCalibration(ptr: Long, displayId: Int): String
+    private external fun nativeLoadRankerWeights(ptr: Long, json: String): Boolean
+    private external fun nativeExportRankerWeights(ptr: Long): String
     private external fun nativeSuggestWhileTyping(
         ptr: Long, displayId: Int, raw: String,
         xs: FloatArray, ys: FloatArray, keys: ByteArray, ctx: String
@@ -437,6 +457,7 @@ class NativeEngine(ime: Boolean = false) {
         const val DEFAULT_LINFER_FILE_NAME = "monolith-v2-hq8.linfer"
         const val FALLBACK_F32_LINFER_FILE_NAME = "monolith-v2-f32.linfer"
         const val TOKENIZER_FILE_NAME = "tokenizer.json"
+        const val RANKER_WEIGHTS_FILE_NAME = "c3_ranker_weights.json"
         const val DEFAULT_CPU_THREADS = 1
         const val DEFAULT_MAX_CTX = 128
 

@@ -1,0 +1,91 @@
+{
+  "benchmark_version": "c2.v1",
+  "lexicon_sha256": "8e2d41942c93a19f58bc2d1613bef543fbf31c1349f8104a5f7ddda7f33dc1b3",
+  "total_cases": 11200,
+  "splits": {
+    "dev": {
+      "file": "dev.jsonl",
+      "sha256": "0ea8facdf6daef119b57fd6dea784aa3737919b1560c050e0b9030acf651012e",
+      "bytes": 1734084,
+      "count": 3600,
+      "intents": {
+        "correct": 1620,
+        "keep": 1980
+      },
+      "slices": {
+        "en": 480,
+        "accent": 479,
+        "fr": 682,
+        "protected": 247,
+        "mix": 479,
+        "elision": 478,
+        "tech": 524,
+        "real_word": 231
+      },
+      "displays": {
+        "0": 1760,
+        "1": 1840
+      },
+      "layouts": {
+        "qwerty": 2610,
+        "azerty": 990
+      }
+    },
+    "sealed_acceptance": {
+      "file": "sealed_acceptance.jsonl",
+      "sha256": "cbce2d8cdda928fefd121c0bf6997b16da20c42347524c1c2d15b1c61d63adcb",
+      "bytes": 2769128,
+      "count": 5200,
+      "intents": {
+        "keep": 3200,
+        "correct": 2000
+      },
+      "slices": {
+        "tech": 728,
+        "en": 686,
+        "accent": 686,
+        "mix": 686,
+        "fr": 1043,
+        "elision": 686,
+        "protected": 400,
+        "real_word": 285
+      },
+      "displays": {
+        "0": 2590,
+        "1": 2610
+      },
+      "layouts": {
+        "qwerty": 3678,
+        "azerty": 1522
+      }
+    },
+    "rotating_confirmation": {
+      "file": "rotating_confirmation.jsonl",
+      "sha256": "ec6ca7fb06b3b5c0f17f29ed6625356e7cb1b7e9de9c7dffe35c43e2afa79778",
+      "bytes": 1310713,
+      "count": 2400,
+      "intents": {
+        "correct": 1080,
+        "keep": 1320
+      },
+      "slices": {
+        "elision": 319,
+        "en": 320,
+        "real_word": 154,
+        "tech": 365,
+        "accent": 319,
+        "fr": 439,
+        "protected": 165,
+        "mix": 319
+      },
+      "displays": {
+        "0": 1236,
+        "1": 1164
+      },
+      "layouts": {
+        "qwerty": 1713,
+        "azerty": 687
+      }
+    }
+  }
+}
