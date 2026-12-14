@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".canary.CanaryValidationActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="stateUnchanged|adjustResize">
+            <meta-data
+                android:name="moto_cli_fullscreen_mode"
+                android:value="true" />
+            <meta-data
+                android:name="moto_cli_default_display_mode"
+                android:value="fullscreen" />
+        </activity>
+    </application>
+</manifest>

@@ -44,6 +44,17 @@ android {
             // Uses debug keystore by default unless a release keystore is supplied via env vars
             signingConfig = signingConfigs.getByName("debug")
         }
+        create("canary") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".canary"
+            versionNameSuffix = "-canary"
+            matchingFallbacks += listOf("debug")
+        }
+    }
+
+    val bundleModelDir = providers.gradleProperty("monolith.bundleModelDir").orNull
+    if (!bundleModelDir.isNullOrBlank()) {
+        sourceSets.getByName("main").assets.srcDir(file(bundleModelDir))
     }
 
     compileOptions {
