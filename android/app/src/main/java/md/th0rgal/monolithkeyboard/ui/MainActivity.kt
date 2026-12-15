@@ -19,6 +19,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -82,6 +83,14 @@ class MainActivity : AppCompatActivity() {
         telemetry = TypingTelemetryDb(this)
         previewHaptics = HapticFeedback(this)
         val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
+        if (prefs.contains("spark_sync_token") || prefs.contains("spark_sync_url")) {
+            prefs.edit()
+                .remove("spark_sync_token")
+                .remove("spark_sync_url")
+                .remove("spark_sync_enabled")
+                .remove("spark_last_sync_status")
+                .apply()
+        }
         telemetry.enabled = prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, false)
 
         doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -213,20 +222,38 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             }
 
-        // Editorial Michelangelus header
-        col.addView(TextView(this).apply {
+        // Editorial Michelangelus header with adaptive mechanical keycap SVG mark
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, px(16))
+        }
+        headerRow.addView(ImageView(this).apply {
+            setImageResource(if (isDark) R.drawable.ic_keycap_logo_dark else R.drawable.ic_keycap_logo)
+            contentDescription = "Monolith keycap logo"
+            layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply {
+                marginEnd = px(13)
+            }
+        })
+        val headerTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        headerTextCol.addView(TextView(this).apply {
             text = "Monolith Keyboard"
-            textSize = 28f
+            textSize = 27f
             typeface = fontSerif
             setTextColor(fg)
         })
-        col.addView(TextView(this).apply {
-            text = "QWERTY bilingue FR / EN · Razr 60 Ultra · 100 % offline"
-            textSize = 12f
+        headerTextCol.addView(TextView(this).apply {
+            text = "Bilingual EN / FR QWERTY · Razr 60 Ultra · 100% offline"
+            textSize = 11.5f
             typeface = fontMono
             setTextColor(muted)
-            setPadding(0, px(4), 0, px(16))
+            setPadding(0, px(2), 0, 0)
         })
+        headerRow.addView(headerTextCol)
+        col.addView(headerRow)
 
         // ---- TAB 1: SETUP & TUNING ----
         val setupSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -238,14 +265,14 @@ class MainActivity : AppCompatActivity() {
                 typeface = fontSansMed
                 setTextColor(fg)
             })
-            addView(makeButton("1. Activer Monolith dans Android", primary = true) {
+            addView(makeButton("1. Enable Monolith in Android", primary = true) {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
             })
-            addView(makeButton("2. Sélectionner Monolith comme clavier actif") {
+            addView(makeButton("2. Select Monolith as active keyboard") {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
             })
-            addView(makeButton("3. Autoriser l'aperçu au-dessus des apps") {
+            addView(makeButton("3. Allow floating key preview over apps") {
                 try {
                     startActivity(
                         Intent(
@@ -269,16 +296,16 @@ class MainActivity : AppCompatActivity() {
         // Subtlety preset card
         setupSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Subtilité de l'autocorrection"
+                text = "Autocorrect Level"
                 textSize = 15f
                 typeface = fontSansMed
                 setTextColor(fg)
             })
-            val presetNames = listOf("Ultra-Subtil", "iOS Équilibré", "Actif")
+            val presetNames = listOf("Subtle", "Balanced", "Active")
             val presetDescs = listOf(
-                "Accents/apostrophes + fautes évidentes uniquement. Ne touche jamais un mot valide.",
-                "Style iOS : corrige accents + fautes FR/EN nettes, protège les mots valides et le franglais.",
-                "Plus proactif : corrige des fautes plus larges et désambiguïse davantage par le contexte LM."
+                "Accents, contractions, and clear single-key typos only. Never overrides valid words.",
+                "iOS-like default: fixes accents and clean EN/FR slips while protecting valid words and code-switching.",
+                "Proactive: rescues fast multi-key slips, missed spacebars, and contextual word errors via lean-infer."
             )
             val descView = TextView(this@MainActivity).apply {
                 textSize = 12.5f
@@ -334,7 +361,7 @@ class MainActivity : AppCompatActivity() {
         // Settings toggles & live haptic slider (including v0.2.14 KEY_SELECTION_TOOLBAR parity)
         setupSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Frappe & Haptique"
+                text = "Typing & Haptics"
                 textSize = 15f
                 typeface = fontSansMed
                 setTextColor(fg)
@@ -362,16 +389,16 @@ class MainActivity : AppCompatActivity() {
                 addView(row)
             }
 
-            addToggle("Autocorrection bilingue subtile", MonolithImeService.KEY_AUTOCORRECT_ENABLED, true)
-            addToggle("Majuscule automatique", MonolithImeService.KEY_AUTO_CAP, true)
-            addToggle("Double-espace = point", MonolithImeService.KEY_DOUBLE_SPACE_PERIOD, true)
-            addToggle("Aperçu flottant des touches", MonolithImeService.KEY_KEY_PREVIEW, true)
-            addToggle("Menu flottant de sélection (double-tap)", MonolithImeService.KEY_SELECTION_TOOLBAR, true)
-            addToggle("Retour haptique", MonolithImeService.KEY_HAPTIC_ENABLED, true)
+            addToggle("Bilingual autocorrect (EN / FR)", MonolithImeService.KEY_AUTOCORRECT_ENABLED, true)
+            addToggle("Auto-capitalization", MonolithImeService.KEY_AUTO_CAP, true)
+            addToggle("Double-space period", MonolithImeService.KEY_DOUBLE_SPACE_PERIOD, true)
+            addToggle("Floating key preview", MonolithImeService.KEY_KEY_PREVIEW, true)
+            addToggle("Floating selection menu (double-tap)", MonolithImeService.KEY_SELECTION_TOOLBAR, true)
+            addToggle("Haptic feedback", MonolithImeService.KEY_HAPTIC_ENABLED, true)
 
             val initPct = (prefs.getFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, 0.45f) * 100).toInt()
             val hapticLabel = TextView(this@MainActivity).apply {
-                text = "Intensité haptique : $initPct %"
+                text = "Haptic strength: $initPct%"
                 textSize = 12.5f
                 typeface = fontMono
                 setTextColor(muted)
@@ -384,7 +411,7 @@ class MainActivity : AppCompatActivity() {
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                         if (fromUser) {
-                            hapticLabel.text = "Intensité haptique : $p %"
+                            hapticLabel.text = "Haptic strength: $p%"
                             prefs.edit().putFloat(MonolithImeService.KEY_HAPTIC_STRENGTH, p / 100f).apply()
                         }
                     }
@@ -403,20 +430,20 @@ class MainActivity : AppCompatActivity() {
         val testSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         testSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Zone de test (FR / EN / accents appui long / Backspace undo)"
+                text = "Live Scratchpad (EN / FR · long-press accents · Backspace undo)"
                 textSize = 15f
                 typeface = fontSansMed
                 setTextColor(fg)
             })
             addView(TextView(this@MainActivity).apply {
-                text = "Double-tape en dehors du champ pour refermer le clavier."
+                text = "Double-tap outside the field to dismiss the keyboard."
                 textSize = 12f
                 typeface = fontSans
                 setTextColor(muted)
                 setPadding(0, px(4), 0, 0)
             })
             scratchpad = EditText(this@MainActivity).apply {
-                hint = "Ex: cest deja beaucoup plus agreable, I dont think we need cloud..."
+                hint = "Try: I dont think we need cloud, cest deja beaucoup plus agreable..."
                 setHintTextColor(muted)
                 setTextColor(fg)
                 typeface = fontSans
@@ -441,7 +468,7 @@ class MainActivity : AppCompatActivity() {
         val statsSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         statsSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Modèle lean-infer & Collecte locale (zéro réseau)"
+                text = "lean-infer Model & Local Telemetry (zero network)"
                 textSize = 15f
                 typeface = fontSansMed
                 setTextColor(fg)
@@ -468,7 +495,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             telRow.addView(TextView(this@MainActivity).apply {
-                text = "Opt-in : journaliser localement (hors mdp/banques/incognito)"
+                text = "Opt-in: local typing log (excludes passwords, banking, incognito)"
                 textSize = 13.5f
                 typeface = fontSans
                 setTextColor(fg)
@@ -484,20 +511,20 @@ class MainActivity : AppCompatActivity() {
             telRow.addView(telemetrySwitch)
             addView(telRow)
 
-            addView(makeButton("Exporter logs JSONL locaux") {
+            addView(makeButton("Export local JSONL logs") {
                 val outDir = File(getExternalFilesDir(null) ?: filesDir, "telemetry_export")
                 val (tf, cf) = telemetry.exportToJsonl(outDir)
                 Toast.makeText(
                     this@MainActivity,
-                    "Exporté vers ${outDir.absolutePath}\n(${tf.length() / 1024} KiB + ${cf.length() / 1024} KiB)",
+                    "Exported to ${outDir.absolutePath}\n(${tf.length() / 1024} KiB + ${cf.length() / 1024} KiB)",
                     Toast.LENGTH_LONG
                 ).show()
                 refreshStats()
             })
 
-            addView(makeButton("Effacer les logs locaux") {
+            addView(makeButton("Clear local logs") {
                 telemetry.wipeAllSync()
-                Toast.makeText(this@MainActivity, "Logs locaux effacés.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Local logs cleared.", Toast.LENGTH_SHORT).show()
                 refreshStats()
             })
 
@@ -513,7 +540,7 @@ class MainActivity : AppCompatActivity() {
         // C5 Strictly Offline Local Personalization Card (Zero Network Egress)
         statsSection.addView(card().apply {
             addView(TextView(this@MainActivity).apply {
-                text = "Personnalisation locale hors-ligne (C5 · zéro réseau)"
+                text = "Offline Personalization (C5 · zero network)"
                 textSize = 15f
                 typeface = fontSansMed
                 setTextColor(fg)
@@ -531,7 +558,7 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             optInRow.addView(TextView(this@MainActivity).apply {
-                text = "Opt-in : calibration & classement personnel (veille + en charge)"
+                text = "Opt-in: overnight calibration & personal ranking (idle + charging)"
                 textSize = 13.5f
                 typeface = fontSans
                 setTextColor(fg)
@@ -555,7 +582,7 @@ class MainActivity : AppCompatActivity() {
             optInRow.addView(personalizeSwitch)
             addView(optInRow)
 
-            addView(makeButton("Entraîner hors-ligne maintenant (en charge)", primary = true) {
+            addView(makeButton("Train offline now (while charging)", primary = true) {
                 uiScope.launch {
                     val res = withContext(Dispatchers.Default) {
                         LocalPersonalizationScheduler.runOfflineNow(
@@ -568,20 +595,20 @@ class MainActivity : AppCompatActivity() {
                 }
             })
 
-            addView(makeButton("Restaurer l'état précédent (rollback atomique)") {
+            addView(makeButton("Restore previous snapshot (atomic rollback)") {
                 val ok = LocalPersonalizationScheduler.rollbackLastGood(applicationContext)
-                val msg = if (ok) "État précédent restauré." else "Aucun snapshot précédent disponible."
+                val msg = if (ok) "Restored previous snapshot." else "No previous snapshot available."
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                 refreshStats()
             })
 
-            addView(makeButton("Réinitialiser toute la personnalisation (1-tap)") {
+            addView(makeButton("Reset all personalization (1-tap)") {
                 LocalPersonalizationScheduler.resetAllPersonalization(applicationContext, telemetry)
                 telemetrySwitch.isChecked = false
                 personalizeSwitch.isChecked = false
                 Toast.makeText(
                     this@MainActivity,
-                    "Personnalisation et base locale intégralement effacées.",
+                    "Personalization and local database wiped.",
                     Toast.LENGTH_SHORT
                 ).show()
                 refreshStats()
@@ -709,9 +736,9 @@ class MainActivity : AppCompatActivity() {
             false
         }
         overlayStatusView.text = if (granted) {
-            "Aperçu flottant : actif (bulle au-dessus de la touche, par-dessus l'app)"
+            "Floating key preview: active (rendered above the key, over host apps)"
         } else {
-            "Aperçu flottant : permission manquante — la bulle reste dans le clavier, sous le doigt."
+            "Floating key preview: permission not granted — preview stays inside the keyboard window."
         }
     }
 
@@ -731,29 +758,29 @@ class MainActivity : AppCompatActivity() {
         val staticCount = if (personal.exists()) personal.readLines().count { it.isNotBlank() } else 0
         val learnedCount = if (learned.exists()) learned.readLines().count { it.isNotBlank() } else 0
         val totalPersonal = staticCount + learnedCount
-        val persInfo = if (totalPersonal > 0) " · Dico perso : $totalPersonal mots" else ""
+        val persInfo = if (totalPersonal > 0) " · Personal dict: $totalPersonal words" else ""
         val calInfo = " · Calib D0:${if (cal0.exists()) "✓" else "init"} D1:${if (cal1.exists()) "✓" else "init"}"
         modelStatusView.text = modelInfo + persInfo + calInfo
 
         val st = telemetry.getStats()
         statsView.text =
-            "Touches : ${st.touchCount} · Corrections : ${st.correctionCount} " +
-                "(✓ ${st.acceptedCount} / ↩ ${st.revertedCount}) · Vocab appris : ${st.personalVocabCount}"
+            "Touches: ${st.touchCount} · Commits: ${st.correctionCount} " +
+                "(✓ ${st.acceptedCount} / ↩ ${st.revertedCount}) · Learned vocab: ${st.personalVocabCount}"
 
         val recent = telemetry.getRecentCorrections(10)
         val prefs = getSharedPreferences(MonolithImeService.PREFS_NAME, MODE_PRIVATE)
         val pStatus = prefs.getString(LocalPersonalizationScheduler.KEY_LAST_PERSONALIZATION_STATUS, "") ?: ""
         val optedIn = prefs.getBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, false)
         syncStatusView.text = when {
-            pStatus.isNotBlank() -> "Dernier cycle : $pStatus"
-            optedIn -> "Actif · entraînement local uniquement en veille + en charge (0 octet réseau)"
-            else -> "Désactivé par défaut · aucune donnée ne quitte le téléphone"
+            pStatus.isNotBlank() -> "Last cycle: $pStatus"
+            optedIn -> "Armed · runs locally only when idle + charging (0 network bytes)"
+            else -> "Disabled by default · no typing data ever leaves the phone"
         }
         recentView.text = if (recent.isEmpty()) {
-            "Dernières corrections : aucune pour le moment."
+            "Recent corrections: none yet."
         } else {
             buildString {
-                appendLine("Dernières corrections observées :")
+                appendLine("Recent observed commits:")
                 for (r in recent) {
                     val mark = if (r.outcome.startsWith("reverted") || r.outcome == "tap_raw") "↩" else "✓"
                     appendLine("  $mark ${r.rawTyped} → ${r.finalWord} (${r.outcome})")

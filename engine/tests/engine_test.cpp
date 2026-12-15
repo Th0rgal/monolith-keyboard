@@ -440,6 +440,38 @@ int main(int argc, char** argv) {
               "Preserve initial capital in live suggestions and corrections");
     }
 
+    // Active preset & multi-slip / slipped-apostrophe / spacebar-slip real-device regressions
+    {
+        eng.setSubtletyPreset(SubtletyPreset::HELPFUL);
+        auto d_fleur = eng.decideOnCommit(0, "dleur", {}, "une jolie ");
+        check(d_fleur.was_autocorrected && d_fleur.commit_text != "d'eur" &&
+                  (!has_lm || d_fleur.commit_text == "fleur"),
+              "Neighbor onset 'dleur' avoids false elision: " + d_fleur.commit_text);
+
+        if (has_lm) {
+            auto d_xmas = eng.decideOnCommit(0, "chridtnss", {}, "just before ");
+            check(d_xmas.was_autocorrected && d_xmas.commit_text == "christmas",
+                  "3-neighbor multi-slip rescue: chridtnss -> " + d_xmas.commit_text);
+
+            auto d_inc = eng.decideOnCommit(0, "incomoetenc", {}, "just before christmas and terrible ");
+            check(d_inc.was_autocorrected && d_inc.commit_text == "incompetence",
+                  "Long word ed=2 Active rescue: incomoetenc -> " + d_inc.commit_text);
+
+            auto d_split = eng.decideOnCommit(0, "d'svoirbuk", {}, "c'est une excellente idée ");
+            check(d_split.was_autocorrected && d_split.commit_text == "d'avoir un",
+                  "Spacebar-neighbor 'b' two-word split rescue: d'svoirbuk -> " + d_split.commit_text);
+
+            auto d_el1 = eng.decideOnCommit(0, "dlavoir", {}, "cela permet ");
+            check(d_el1.was_autocorrected && d_el1.commit_text == "d'avoir",
+                  "Row-2 'l'<->''' slipped-apostrophe elision rescue: dlavoir -> " + d_el1.commit_text);
+
+            auto d_el2 = eng.decideOnCommit(0, "dlavis", {}, "changer ");
+            check(d_el2.was_autocorrected && d_el2.commit_text == "d'avis",
+                  "Row-2 'l'<->''' slipped-apostrophe elision rescue: dlavis -> " + d_el2.commit_text);
+        }
+        eng.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
+    }
+
     if (g_failed) {
         std::cerr << g_failed << " FAILED, " << g_passed << " PASSED\n";
         return 1;

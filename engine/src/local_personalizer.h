@@ -62,9 +62,11 @@ struct PersonalizeConfig {
     std::string linfer_path;                // optional local .linfer model
     std::string tokenizer_path;             // optional local tokenizer.json
     int64_t now_ms = 0;
-    int max_wall_ms = 5000;
+    int max_wall_ms = 15000;
     int min_train_events = 12;
     int min_holdout_events = 4;
+    int max_head_train_events = 160;
+    int max_holdout_eval_events = 60;
     double half_life_days = 14.0;
 };
 

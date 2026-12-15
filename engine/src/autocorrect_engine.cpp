@@ -502,7 +502,9 @@ CommitDecision AutocorrectEngine::decideOnCommit(
     const std::string& context_before) {
     if (use_learned_ranker_) {
         CommitCandidateGroup grp = inspectCommitCandidates(display_id, raw_typed, touches, context_before);
-        if (grp.handled_deterministically) {
+        if (grp.handled_deterministically &&
+            (grp.deterministic_decision.was_autocorrected || !grp.candidates.empty() || raw_typed.size() < 4 ||
+             lexicon_.isExactWord(raw_typed))) {
             return grp.deterministic_decision;
         }
 
@@ -512,8 +514,16 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         dec.was_autocorrected = false;
         dec.score_outcome = grp.score_outcome;
 
-        const auto ranked = ranker_.rankCandidates(grp.ranker_ctx, grp.candidates);
-        if (ranked.empty()) {
+        const auto ranked = grp.handled_deterministically
+            ? std::vector<RankedCandidate>{}
+            : ranker_.rankCandidates(grp.ranker_ctx, grp.candidates);
+        if (ranked.empty() && grp.handled_deterministically) {
+            // Even when single-word candidate recall returned 0 hits (e.g. merged two-word typo
+            // "d'svoirbuk" -> "d'avoir un"), allow fallback two-word / slipped-elision rescue below.
+            grp.ranker_ctx.raw_is_exact = false;
+            grp.ranker_ctx.fr_affinity = fr_affinity_;
+            grp.ranker_ctx.word_length = static_cast<int32_t>(Lexicon::foldAscii(raw_typed).size());
+        } else if (ranked.empty()) {
             dec.suggestions.push_back(raw_typed);
             return dec;
         }
@@ -558,7 +568,13 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 }
                 if (cfg_.allow_ed2_autocorrect && cand.edit_distance == 2 && wlen >= 4 &&
                     cand.spatial_logp > cfg_.max_oov_spatial_penalty_ed2 &&
-                    (cand.unigram_logp > (wlen == 4 ? -11.5f : -13.5f) || (cand.flags & kLangPersonal) != 0)) {
+                    (cand.unigram_logp > (wlen == 4 ? std::max(-12.5f, cfg_.min_ed2_unigram + 2.0f) : cfg_.min_ed2_unigram) ||
+                     (cand.flags & kLangPersonal) != 0)) {
+                    return true;
+                }
+                if (cfg_.allow_multi_slip_rescue && cand.edit_distance >= 3 && cand.edit_distance <= 4 &&
+                    wlen >= 7 && cand.spatial_logp >= -2.65f * static_cast<float>(cand.edit_distance) - 2.5f &&
+                    (cand.unigram_logp > -14.8f || (cand.flags & kLangPersonal) != 0)) {
                     return true;
                 }
             }
@@ -566,12 +582,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         };
 
         float raw_logit = 0.0f;
+        float raw_lm_logp = -35.0f;
         bool found_raw = false;
         const RankedCandidate* best_alt_rc = nullptr;
         for (const auto& rc : ranked) {
             const auto& c = grp.candidates[rc.cand_index];
             if (c.is_exact_raw && !found_raw) {
                 raw_logit = rc.logit;
+                raw_lm_logp = c.lm_logp;
                 found_raw = true;
             } else if (!c.is_exact_raw && !best_alt_rc && isCandidateEligible(rc.cand_index)) {
                 best_alt_rc = &rc;
@@ -589,6 +607,167 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             }
         }
 
+        auto tryFallbackRescues = [&](CommitDecision& d) {
+            if (raw_exact || grp.ranker_ctx.mid_sentence_capitalized) return;
+            const WordShape raw_shape(raw_typed);
+            if (raw_shape.protected_word) return;
+
+            // A. Row-2 'l' <-> '\'' slipped-apostrophe French elision rescue
+            // (e.g. "dlavoir" -> "d'avoir", "dlavis" -> "d'avis", "nlest" -> "n'est")
+            if (grp.prefix.empty() && raw_typed.find('\'') == std::string::npos &&
+                raw_typed.find("’") == std::string::npos && raw_typed.size() >= 4) {
+                const std::string rl = Lexicon::toLowerUtf8(raw_typed);
+                size_t el_len = 0;
+                bool impossible_onset = false;
+                if (rl.size() >= 5 && rl.compare(0, 3, "qul") == 0) {
+                    el_len = 2;
+                    impossible_onset = true;
+                } else if (rl.size() >= 4 && rl[1] == 'l') {
+                    char c0 = rl[0];
+                    if (c0 == 'd' || c0 == 'j' || c0 == 'n' || c0 == 'm' || c0 == 't') {
+                        el_len = 1;
+                        impossible_onset = true;
+                    } else if (c0 == 'c' || c0 == 's' || c0 == 'l') {
+                        el_len = 1;
+                    }
+                }
+                if (el_len > 0 && el_len + 1 < raw_typed.size()) {
+                    const std::string el_pref = raw_typed.substr(0, el_len) + "'";
+                    const std::string el_stem = raw_typed.substr(el_len + 1);
+                    const auto& sp_m = spatialFor(display_id);
+                    auto stem_cands = lexicon_.generateCandidates(el_stem, {}, sp_m, std::max(0.3f, fr_aff), 4);
+                    const Candidate* best_fr_stem = nullptr;
+                    for (const auto& sc : stem_cands) {
+                        if (sc.edit_distance > 1 || !(sc.flags & kLangFr) || sc.unigram_logp < -12.5f) continue;
+                        if (sc.folded.empty()) continue;
+                        char f0 = sc.folded[0];
+                        if (f0 == 'a' || f0 == 'e' || f0 == 'i' || f0 == 'o' || f0 == 'u' || f0 == 'y' || f0 == 'h') {
+                            best_fr_stem = &sc;
+                            break;
+                        }
+                    }
+                    if (best_fr_stem) {
+                        const std::string elided_full = el_pref + best_fr_stem->word;
+                        bool promote_elided = false;
+                        if (scorer_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos) {
+                            std::vector<std::string> cmp = d.was_autocorrected
+                                ? std::vector<std::string>{raw_typed, d.commit_text, elided_full}
+                                : std::vector<std::string>{raw_typed, elided_full};
+                            auto scs = scorer_.scoreCandidates(context_before, cmp, cfg_.lm_budget_ms);
+                            if (d.was_autocorrected && scs.size() == 3) {
+                                if (scs[2] > scs[0] + 4.5f && scs[2] > scs[1] + 1.2f) promote_elided = true;
+                            } else if (!d.was_autocorrected && scs.size() == 2) {
+                                if (scs[1] > scs[0] + 4.5f) promote_elided = true;
+                            }
+                        } else if (impossible_onset && best_fr_stem->edit_distance == 0 && !d.was_autocorrected) {
+                            promote_elided = true;
+                        }
+                        if (promote_elided) {
+                            d.commit_text = elided_full;
+                            d.was_autocorrected = true;
+                            d.is_accent_only = false;
+                            d.confidence = 0.92f;
+                            d.suggestions.insert(d.suggestions.begin(), elided_full);
+                            if (d.suggestions.size() > 3) d.suggestions.resize(3);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // B. Bottom-row spacebar-slip ([c,v,b,n,m] -> ' ') & omitted-space two-word split rescue
+            // (e.g. "d'svoirbuk" -> "d'avoir un", "avoirun" -> "avoir un", "itwas" -> "it was")
+            if (!d.was_autocorrected && cfg_.merged_words_min_lm_gain < 50.0f &&
+                !raw_shape.capitalized && Lexicon::foldAscii(raw_typed).size() >= 5 &&
+                scorer_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos) {
+                const auto& sp_m = spatialFor(display_id);
+                auto resolvePiece = [&](const std::string& piece, float min_uni, std::string& out_word,
+                                        int& out_ed, float& out_score) -> bool {
+                    std::string p_pref;
+                    std::string p_stem = piece;
+                    if (auto ep = splitElision(lexicon_, piece, {})) {
+                        p_pref = ep->prefix;
+                        p_stem = ep->stem;
+                    }
+                    if (Lexicon::foldAscii(p_stem).size() < 2) return false;
+                    auto pcands = lexicon_.generateCandidates(p_stem, {}, sp_m, fr_aff, 4);
+                    for (const auto& pc : pcands) {
+                        if (pc.is_exact_raw && !lexicon_.isExactWord(p_stem)) continue;
+                        if (pc.edit_distance <= 1 && pc.unigram_logp >= min_uni && pc.spatial_logp > -3.5f) {
+                            out_word = p_pref + pc.word;
+                            out_ed = pc.edit_distance;
+                            out_score = pc.unigram_logp + pc.spatial_logp;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                struct SplitCand {
+                    std::string phrase;
+                    float prior = -1e9f;
+                };
+                std::vector<SplitCand> splits;
+                for (size_t k = 2; k + 2 <= raw_typed.size(); ++k) {
+                    // Only split at valid UTF-8 codepoint boundaries
+                    if ((static_cast<unsigned char>(raw_typed[k]) & 0xC0u) == 0x80u) continue;
+                    // Mode 1: omitted space at k
+                    {
+                        std::string lw, rw;
+                        int led = 0, red = 0;
+                        float lsc = 0.0f, rsc = 0.0f;
+                        if (resolvePiece(raw_typed.substr(0, k), -11.2f, lw, led, lsc) &&
+                            resolvePiece(raw_typed.substr(k), -10.0f, rw, red, rsc) &&
+                            led + red <= 2) {
+                            splits.push_back({lw + " " + rw, lsc + rsc});
+                        }
+                    }
+                    // Mode 2: bottom-row key above spacebar ('c','v','b','n','m') hit instead of space
+                    char mid = raw_typed[k];
+                    if (k + 2 < raw_typed.size() &&
+                        (mid == 'c' || mid == 'v' || mid == 'b' || mid == 'n' || mid == 'm')) {
+                        std::string lw, rw;
+                        int led = 0, red = 0;
+                        float lsc = 0.0f, rsc = 0.0f;
+                        if (resolvePiece(raw_typed.substr(0, k), -11.2f, lw, led, lsc) &&
+                            resolvePiece(raw_typed.substr(k + 1), -9.6f, rw, red, rsc) &&
+                            led + red <= 2) {
+                            splits.push_back({lw + " " + rw, lsc + rsc - 1.5f});
+                        }
+                    }
+                }
+                if (!splits.empty()) {
+                    std::sort(splits.begin(), splits.end(), [](const SplitCand& a, const SplitCand& b) {
+                        return a.prior > b.prior;
+                    });
+                    std::vector<std::string> batch = {raw_typed};
+                    for (const auto& sc : splits) {
+                        if (std::find(batch.begin(), batch.end(), sc.phrase) == batch.end()) {
+                            batch.push_back(sc.phrase);
+                            if (batch.size() >= 4) break;
+                        }
+                    }
+                    if (batch.size() >= 2) {
+                        auto scs = scorer_.scoreCandidates(context_before, batch, cfg_.lm_budget_ms);
+                        if (scs.size() == batch.size()) {
+                            size_t best_bi = 1;
+                            for (size_t bi = 2; bi < scs.size(); ++bi) {
+                                if (scs[bi] > scs[best_bi]) best_bi = bi;
+                            }
+                            if (scs[best_bi] - scs[0] >= cfg_.merged_words_min_lm_gain) {
+                                d.commit_text = batch[best_bi];
+                                d.was_autocorrected = true;
+                                d.is_accent_only = false;
+                                d.confidence = 0.88f;
+                                d.suggestions.insert(d.suggestions.begin(), batch[best_bi]);
+                                if (d.suggestions.size() > 3) d.suggestions.resize(3);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
         if (!best_alt_rc) {
             for (const auto& rc : ranked) {
                 std::string w = grp.prefix + grp.cased_words[rc.cand_index];
@@ -599,6 +778,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             }
             if (dec.suggestions.empty()) dec.suggestions.push_back(raw_typed);
             dec.confidence = 1.0f;
+            tryFallbackRescues(dec);
             return dec;
         }
 
@@ -632,7 +812,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                     }
                 } else {
                     if ((best.unigram_logp > -15.5f || (best.flags & kLangPersonal) != 0) &&
-                        margin >= tau.tau_accent_oov) {
+                        margin >= tau.tau_accent_oov + cfg_.ranker_accent_oov_offset) {
                         accept_change = true;
                     }
                 }
@@ -652,23 +832,39 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 // Genuine OOV word: abstain on clean proper nouns / unknown identifiers, rescue real typos
                 if (wlen == 2) {
                     if (best.edit_distance == 1 && best.spatial_logp > -4.6f &&
-                        best.unigram_logp > -8.6f && margin >= tau.tau_oov_ed1 - 1.2f) {
+                        best.unigram_logp > -8.6f &&
+                        margin >= tau.tau_oov_ed1 - 1.2f + cfg_.ranker_oov_ed1_offset) {
                         accept_change = true;
                     }
                 } else if (wlen >= 3) {
                     if (best.edit_distance == 1 &&
                         best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1 &&
                         (best.unigram_logp > -15.2f || (best.flags & kLangPersonal) != 0) &&
-                        margin >= tau.tau_oov_ed1) {
+                        margin >= tau.tau_oov_ed1 + cfg_.ranker_oov_ed1_offset) {
                         accept_change = true;
                     } else if (cfg_.allow_ed2_autocorrect &&
                                best.edit_distance == 2 &&
                                wlen >= 4 &&
                                best.spatial_logp > cfg_.max_oov_spatial_penalty_ed2 &&
-                               (best.unigram_logp > (wlen == 4 ? -11.5f : -13.5f) ||
+                               (best.unigram_logp > (wlen == 4 ? std::max(-12.5f, cfg_.min_ed2_unigram + 2.0f) : cfg_.min_ed2_unigram) ||
                                 (best.flags & kLangPersonal) != 0) &&
-                               margin >= tau.tau_oov_ed2) {
+                               margin >= tau.tau_oov_ed2 + cfg_.ranker_oov_ed2_offset) {
                         accept_change = true;
+                    }
+                    // High-confidence LM rescue for long lowercase multi-slip OOV typos
+                    // (e.g. "incomoetenc" -> "incompetence", "chridtnss" -> "christmas", "ortjogrsoyiq" -> "orthographique")
+                    if (!accept_change && cfg_.allow_multi_slip_rescue &&
+                        !grp.ranker_ctx.mid_sentence_capitalized &&
+                        wlen >= 5 && best.edit_distance >= 1 && best.edit_distance <= 4) {
+                        if (grp.ranker_ctx.lm_scored && found_raw &&
+                            (best.lm_logp - raw_lm_logp) >= cfg_.strong_lm_oov_rescue_nats) {
+                            accept_change = true;
+                        } else if (!grp.ranker_ctx.lm_scored && cfg_.ranker_oov_ed2_offset < -1.0f &&
+                                   wlen >= 7 && best.edit_distance <= 3 &&
+                                   best.spatial_logp >= -2.35f * static_cast<float>(best.edit_distance) &&
+                                   best.unigram_logp > -12.5f) {
+                            accept_change = true;
+                        }
                     }
                 }
             }
@@ -696,6 +892,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         if (dec.suggestions.empty()) {
             dec.suggestions.push_back(raw_typed);
         }
+        tryFallbackRescues(dec);
         return dec;
     }
 

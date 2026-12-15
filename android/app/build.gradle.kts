@@ -12,8 +12,8 @@ android {
         applicationId = "md.th0rgal.monolithkeyboard"
         minSdk = 31
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.2.16"
+        versionCode = 19
+        versionName = "0.2.17"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

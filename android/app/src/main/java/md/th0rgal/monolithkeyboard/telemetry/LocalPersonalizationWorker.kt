@@ -104,7 +104,7 @@ object LocalPersonalizationScheduler {
     private const val TAG = "MonolithLocalC5"
     const val JOB_ID = 0x4D4C4335 // "MLC5"
     private const val PERIODIC_INTERVAL_MS = 24L * 60L * 60L * 1000L
-    const val MAX_WALL_BUDGET_MS = 5000
+    const val MAX_WALL_BUDGET_MS = 15000
 
     const val KEY_PERSONALIZATION_OPT_IN = "local_personalization_opt_in"
     const val KEY_LAST_PERSONALIZATION_STATUS = "local_personalization_status"
@@ -146,7 +146,7 @@ object LocalPersonalizationScheduler {
         val preflight = DeviceSafetyMonitor.check(appCtx, requireScreenIdle)
         if (preflight != PersonalizationAbortCode.NONE) {
             val ts = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
-            val msg = "$ts · Ignoré (${preflight.label})"
+            val msg = "$ts · Skipped (${preflight.label})"
             prefs.edit().putString(KEY_LAST_PERSONALIZATION_STATUS, msg).apply()
             return OfflinePersonalizationResult(
                 status = "aborted",
@@ -193,15 +193,15 @@ object LocalPersonalizationScheduler {
             val ts = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
             val statusLine = when (res.status) {
                 "promoted" ->
-                    "$ts · Promu (vocab=${res.learnedVocabWords}, cal=${res.calibratedTouchesD0}/${res.calibratedTouchesD1}, " +
+                    "$ts · Promoted (vocab=${res.learnedVocabWords}, cal=${res.calibratedTouchesD0}/${res.calibratedTouchesD1}, " +
                         "holdout FC ${res.baseHoldoutFalseChanges}→${res.candHoldoutFalseChanges}, " +
                         "rec ${res.baseHoldoutRecoveries}→${res.candHoldoutRecoveries})"
                 "rejected_by_holdout" ->
-                    "$ts · Rejeté par holdout local (modèle gelé conservé)"
+                    "$ts · Rejected by local holdout (frozen baseline kept)"
                 "insufficient_evidence" ->
-                    "$ts · Historique insuffisant (${res.trainEvents + res.holdoutEvents} événements)"
+                    "$ts · Insufficient history (${res.trainEvents + res.holdoutEvents} events)"
                 "aborted" ->
-                    "$ts · Interrompu (${res.abortReason})"
+                    "$ts · Aborted (${res.abortReason})"
                 else ->
                     "$ts · ${res.summary}"
             }
@@ -234,10 +234,10 @@ object LocalPersonalizationScheduler {
         val ts = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
         val ed = prefs.edit()
         if (ok) {
-            ed.putString(KEY_LAST_PERSONALIZATION_STATUS, "$ts · État précédent restauré (rollback atomique)")
+            ed.putString(KEY_LAST_PERSONALIZATION_STATUS, "$ts · Restored previous snapshot (atomic rollback)")
             ed.putLong(KEY_ARTIFACTS_REVISION, System.currentTimeMillis())
         } else {
-            ed.putString(KEY_LAST_PERSONALIZATION_STATUS, "$ts · Aucun snapshot précédent à restaurer")
+            ed.putString(KEY_LAST_PERSONALIZATION_STATUS, "$ts · No previous snapshot to restore")
         }
         ed.apply()
         return ok
