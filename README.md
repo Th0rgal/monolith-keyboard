@@ -1,60 +1,50 @@
-# Monolith Keyboard
+# Monolith Keyboard (`v0.2.16`)
 
-Clavier Android QWERTY bilingue **FR / EN** conçu from scratch pour le **Motorola Razr 60 Ultra** (Android 15, `arm64-v8a`) :
-- **Zéro télémétrie tierce** : aucune permission `android.permission.INTERNET` dans le Manifest (uniquement `VIBRATE`).
-- **Autocorrection bilingue subtile (style iOS)** : moteur natif C++17 (modèle spatial gaussien 2D par touche + lexique FR/EN/tech ~74k entrées filtré des bruits courts + reranker Transformer bilingue local **33.6M Llama Q8_0 GGUF** via `llama.cpp`, entraîné sur `dgx-spark` sur 200M tokens FR/EN), restauration douce des accents/apostrophes sur QWERTY (`agreable → agréable`, `cest → c'est`, `deja → déjà`), correction des fautes courtes à 2 lettres (`ui → qui`, `jr → je`), protection stricte des mots valides / acronymes (`UI`, `SSH`) / termes tech, annulation instantanée au Backspace.
-- **Correcteur orthographique système bilingue FR/EN offline** : `MonolithSpellCheckerService` (lexique seul, < 3 Mo de RAM, gère les élisions françaises `l'`, `d'`, `c'`, `qu'`) remplaçant le correcteur anglais-seul d'Android.
-- **Ergonomie Razr 60 Ultra** :
-  - Rendu custom `Canvas` sub-frame avec icônes vectorielles nettes (**Shift** contour/plein/Caps Lock, **Backspace**, **Entrée** contextuel), multi-touch *rollover*, touche apostrophe `'` dédiée sur la 2ᵉ rangée à droite du `l` (au-dessus de Backspace, grille 10 colonnes alignée avec le modèle spatial 2D), popups d'accents en appui long (français en 1ʳᵉ position + portugais `ã õ á í ó ú ç` + pan-européens), trackpad barre espace (`FR · EN`), swipe-gauche sur Backspace pour supprimer un mot.
-  - Double profil d'affichage : `Display #0` (écran interne `1224×2992`, proportions iOS) & `Display #1` (écran externe `1080×1272`, mode compact respectant la zone des caméras).
-  - Palette **Material You dynamique Light / Dark** alignée sur Gboard (Android 12–15), double-tap sur l'app compagnon pour masquer le clavier, synchronisation live des réglages.
-  - Haptique calibrée en amplitude (`VibrationEffect.createOneShot`, 6–22 ms, amplitude 32–255).
-- **Collecte privée locale & boucle de calibration perso** : SQLite local (automatiquement coupé sur mots de passe, OTP, incognito, Bitwarden, Wallet et banques), export JSONL explicite pour recalibrer les hitboxes 2D et fine-tuner le Transformer.
+Clavier Android QWERTY bilingue **FR / EN** conçu sur mesure pour le **Motorola Razr 60 Ultra** (Android 15, Snapdragon 8 Elite `arm64-v8a`), **100 % hors-ligne** et **zéro télémétrie**.
 
-**Modèle expérimental :** [Monolith LM v2 — FR/EN 34M](training/runs/monolith-fr-en-34m-v2/) (450 M de tokens, poids FP16 via Git LFS). Ce point de contrôle ne remplace pas le modèle installé sur le téléphone.
+## Points clés (`C1b–C6` complétés & déployés)
 
-## Architecture
+- **Zéro permission réseau (`0` egress)** : `INTERNET` et `ACCESS_NETWORK_STATE` sont explicitement retirés du Manifest fusionné (`VIBRATE` et `SYSTEM_ALERT_WINDOW` optionnel pour l'aperçu flottant uniquement). Aucune donnée de frappe ne quitte jamais le téléphone.
+- **Inférence neuronale locale in-process via [`lean-infer`](https://github.com/Th0rgal/lean-infer/tree/7ff756ed72b0788fbdba0c1bf02309bdbe13c480)** :
+  - Remplacement complet de `llama.cpp` / GGUF par un moteur C++17 in-process (`engine/src/linfer_scorer.{h,cpp}`) exécutant notre modèle dense **Monolith LM v2 (`33,563,136` paramètres, 8 couches Llama, `512d`, `8Q/4KV` GQA, `1536` SwiGLU, vocabulaire BPE `16 384` lié)** packé en **HQ8 (`33,0 MiB`, `monolith-v2-hq8.linfer`)** avec `ARMv8.2-A SDOT` et arbre de préfixes partagés (*shared-prefix branch trie*, `14,97×` plus rapide).
+  - Parité exacte `540/540` IDs de tokens et couche par couche contre PyTorch / Transformers (`golden_fp32.json`), avec repli atomique instantané (*fail-closed*) sur le lexique binaire (`73 963` entrées FR/EN/tech) si un modèle est absent, annulé ou corrompu.
+  - Latence mesurée sur **Razr 60 Ultra** (UID applicatif standard) : **`p50 = 5,6–8,1 ms`**, **`p95 = 9,35 ms`**, **`p99 = 9,6–10,8 ms`** par validation de mot (cible `≤ 22 ms`), chargement à froid `~291–474 ms`, `VmRSS ≈ 222–244 MiB`.
+- **Ranker appris monotone `[20 → 64 → 16 → 1]` (`C2 & C3`)** :
+  - Entraîné avec masquage des candidats inéligibles et projection monotone par différence de sous-réseaux ReLU ($\partial \text{logit}/\partial x_j \ge 0$ sur les scores spatiaux, fréquentiels et `lean-infer`), parité Python↔C++ bit-exacte (`max_abs_logit_diff = 0.0` sur `3 972` logits).
+  - Sur le benchmark scellé `sealed_acceptance` (`5 200` cas stratifiés FR/EN/franglais/tech/élisions/accents) : **`16,25 / 1 000`** changements non désirés (contre `41,25 / 1 000` règles seules et `53,44 / 1 000` règles + LM, IC 95 % `[-30,94, -19,06] / 1k`) et **`82,95 %`** de récupération des fautes (`0 / 400` violations sur les champs/acronymes protégés).
+- **Personnalisation locale nocturne opt-in (`C5`)** :
+  - `LocalPersonalizationJobService` (`JobScheduler` natif Android avec `NETWORK_TYPE_NONE`, **opt-in désactivé par défaut**, activable dans l'onglet **Stats**) s'exécute uniquement lorsque le téléphone est **en charge, au repos (écran éteint / inactif) et frais (`< 37,5 °C`)**, et s'interrompt immédiatement en cas de débranchement, d'activité utilisateur ou de chauffe.
+  - Adapte hors-ligne : (1) les gaussiennes spatiales 2D par écran (`Display #0` interne & `Display #1` externe), (2) le vocabulaire personnel à décroissance temporelle (demi-vie 14 jours, ignorant strictement mots de passe, OTP, incognito, Bitwarden, Wallet et banques), et (3) une tête linéaire personnelle de **17 paramètres** au sommet du ranker C3 (le Transformer `33,6M` reste figé en lecture seule). Promotion atomique uniquement si l'évaluation sur holdout chronologique local ne dégrade aucun mot gardé, avec restauration `.last_good` et effacement en 1 tap.
+- **Design Warm Paper / Obsidian & ergonomie Razr 60 Ultra** :
+  - App compagnon éditoriale Warm Paper (`#FBFAF6`) / Obsidian (`#141414`), typographies `Michelangelus` + `IBM Plex Sans` + `Lilex`, barre pilule dépolie évitant les caméras de l'écran externe (`Display #1`), icône adaptative Light/Dark/Monochrome en touche mécanique, synchronisation `UiModeManager` sur Razr, aperçu flottant des touches et barre d'outils de sélection au double-tap.
+
+## Architecture du dépôt
 
 ```
 monolith-keyboard/
-├── engine/          # Moteur C++17 (spatial_model, lexicon, autocorrect_engine, llama_reranker, JNI)
-├── android/         # IME Kotlin (QwertyKeyboardView Canvas, MonolithImeService, DisplayProfile, Telemetry)
-├── training/        # Entraînement Transformer bilingue FR/EN (~33.6M Llama) sur Colab A100 -> GGUF
-└── tools/           # build_lexicon.py, import_iphone_dict.py, calibrate_from_logs.py, deploy_razr.sh
+├── engine/          # Moteur C++17 (spatial_model, lexicon, linfer_tokenizer, linfer_scorer,
+│                    #               candidate_ranker [20->64->16->1], local_personalizer, hexagon_probe, JNI)
+├── android/         # IME Kotlin (QwertyKeyboardView, MonolithImeService, MainActivity, LocalPersonalizationWorker,
+│                    #             buildType side-by-side .canary + CanaryValidationActivity)
+├── training/        # train_bilingual_lm.py (33.6M Llama + reprise atomique + ablations C4 Muon/6L),
+│                    # eval_c2/ (benchmark 11 200 cas, train_c3_ranker.py, reçus Razr 60 Ultra)
+└── tools/           # build_lexicon.py, train_c3_fast.cpp, c2_c3_runner.cpp, validate_razr_canary.sh
 ```
 
-## Build & Déploiement sur Razr 60 Ultra
+## Vérification & Build
 
 ```bash
-# 1. Reconstruire le lexique bilingue si besoin
-python3 tools/build_lexicon.py --out android/app/src/main/assets/monolith_lexicon.bin
+# 1. Tests natifs C++17 (moteur, parité lean-infer F32/HQ8, parité ranker C3, personnalisation C5, fallback C6)
+cmake -S engine -B build-host -DCMAKE_BUILD_TYPE=Release -DMONOLITH_BUILD_TESTS=ON
+cmake --build build-host -j
 
-# 2. Cloner llama.cpp (utilisé par CMake NDK)
-git clone --depth 1 https://github.com/ggml-org/llama.cpp.git engine/third_party/llama.cpp
+# 2. Compiler les APKs ARM64 (Canary côte-à-côte & Release signée) avec le pack lean-infer v2 HQ8 embarqué
+cd android
+./gradlew -Pmonolith.bundleModelDir=/chemin/vers/apk-model-assets \
+  :app:testDebugUnitTest :app:assembleCanary :app:lintVitalRelease :app:assembleRelease
 
-# 3. Compiler l'APK ARM64 (avec le GGUF optionnel dans android/app/src/main/assets/)
-cd android && ./gradlew assembleRelease
-
-# 4. Installer et activer sur le Razr 60 Ultra
-cd .. && bash tools/deploy_razr.sh
+# 3. Validation physique sans perte de données sur Razr 60 Ultra (package .canary isolé)
+./tools/validate_razr_canary.sh app-canary.apk 0 ./razr-receipts
 ```
 
-## Export depuis l'iPhone / macOS iCloud
-
-Pour importer ton vocabulaire personnel et tes remplacements de texte iOS :
-```bash
-python3 tools/import_iphone_dict.py \
-  --local-dict ~/Library/Spelling/LocalDictionary \
-  --text-repl-db ~/Library/KeyboardServices/TextReplacements.db \
-  --out personal_lexicon.tsv
-```
-
-## Recalibration à partir de tes logs privés
-
-1. Dans l'app **Monolith Keyboard** sur le Razr, clique sur **Exporter logs JSONL**.
-2. Récupère `touch_events.jsonl` et `correction_events.jsonl` via `adb pull` / SSH `lean-mesh`.
-3. Lance la calibration :
-```bash
-python3 tools/calibrate_from_logs.py --in-dir ./telemetry_export --out-dir ./calibrated
-```
-Cela recalcule tes gaussiennes 2D par touche (`spatial_cal_d0.json` / `spatial_cal_d1.json`), affiche ton taux d'annulation Backspace et les top faux positifs, et prépare `personal_finetune.jsonl` pour un micro fine-tune Colab.
+Voir le registre complet des PRs signées et des reçus matériels dans [`training/eval_c2/razr_validation/FINAL_CAMPAIGN_LEDGER.md`](training/eval_c2/razr_validation/FINAL_CAMPAIGN_LEDGER.md) et [`training/eval_c2/RESULTS.md`](training/eval_c2/RESULTS.md).
