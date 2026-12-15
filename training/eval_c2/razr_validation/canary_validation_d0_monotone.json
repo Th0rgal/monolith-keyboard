@@ -1,0 +1,130 @@
+{
+  "schema": "monolith-razr-canary-validation-v1",
+  "all_passed": true,
+  "uid": 10487,
+  "pid": 12416,
+  "package_name": "md.th0rgal.monolithkeyboard.canary",
+  "device_model": "motorola razr 60 ultra",
+  "sdk_int": 35,
+  "display_id": 0,
+  "display_width_px": 1224,
+  "display_height_px": 2992,
+  "ime_reopen_cycles_ran": false,
+  "ime_all_preserved": true,
+  "ime_cycles": [],
+  "thermal_status_start": 0,
+  "thermal_status_end": 0,
+  "battery_temp_start_c": 27,
+  "battery_temp_end_c": 27,
+  "charge_counter_start_uah": 4331000,
+  "charge_counter_end_uah": 4331000,
+  "charge_counter_delta_uah": 0,
+  "native_validation": {
+    "all_native_checks_passed": true,
+    "failed_count": 0,
+    "cold_load_ms": 476.49,
+    "linfer_sha256": "e14ea2e8414df81276c2903df1505c81588f315d6490b2eb94153f351dc9759e",
+    "tokenizer_sha256": "8f704c735db3cd85ac7b0832fcb1440e337868c800c2bd0df032973ffbd090a9",
+    "warm_commit_p50_ms": 8.11,
+    "warm_commit_p95_ms": 9.35,
+    "warm_commit_p99_ms": 9.61,
+    "cold_prefill_p50_ms": 6.71,
+    "cold_prefill_p95_ms": 6.9,
+    "vm_rss_kb": 227460,
+    "vm_hwm_kb": 264676,
+    "hexagon_live_probe": {
+      "fastrpc_library_loaded": false,
+      "symbols_resolved": false,
+      "unsigned_pd_accepted": false,
+      "skel_handle_opened": false,
+      "dsp_ready": false,
+      "last_rpc_rc": -1,
+      "probe_us": 297.03,
+      "stage": "dlopen_unavailable",
+      "detail": "libcdsprpc.so blocked or absent in current linker namespace: dlopen failed: library \"libcdsprpc.so\" not found",
+      "active_backend": "lean-infer-arm64-cpu"
+    },
+    "checks": [
+      {
+        "name": "linfer_v2_hq8_loaded_and_sha256_verified",
+        "passed": true,
+        "detail": "loaded=true linfer=e14ea2e8414df812 tok=8f704c735db3cd85"
+      },
+      {
+        "name": "known_answer_score_candidates_fr",
+        "passed": true,
+        "detail": "-5.7493,-18.7766,-7.8517"
+      },
+      {
+        "name": "known_answer_next_logits_top1_golden_id15",
+        "passed": true,
+        "detail": "size=16384 bestId=15 bestLogit=6.11"
+      },
+      {
+        "name": "known_answer_predict_next_words_fr",
+        "passed": true,
+        "detail": "simple,léger,facile"
+      },
+      {
+        "name": "commit_ageable_to_agréable",
+        "passed": true,
+        "detail": "got=agréable"
+      },
+      {
+        "name": "commit_bettre_to_better",
+        "passed": true,
+        "detail": "got=better"
+      },
+      {
+        "name": "commit_Etait_to_Était",
+        "passed": true,
+        "detail": "got=Était"
+      },
+      {
+        "name": "commit_n'hesite_to_n'hésite",
+        "passed": true,
+        "detail": "got=n'hésite"
+      },
+      {
+        "name": "commit_ui_to_qui",
+        "passed": true,
+        "detail": "got=qui"
+      },
+      {
+        "name": "commit_UI_to_UI",
+        "passed": true,
+        "detail": "got=UI"
+      },
+      {
+        "name": "commit_thomas.md_to_thomas.md",
+        "passed": true,
+        "detail": "got=thomas.md"
+      },
+      {
+        "name": "c6_hexagon_unprivileged_probe_and_safe_cpu_fallback",
+        "passed": true,
+        "detail": "live_stage=dlopen_unavailable rc=-1"
+      },
+      {
+        "name": "warm_commit_p95_le_22ms",
+        "passed": true,
+        "detail": "p50=8.11ms p95=9.35ms p99=9.61ms"
+      },
+      {
+        "name": "generation_cancel_discards_batch",
+        "passed": true,
+        "detail": "len=0"
+      },
+      {
+        "name": "corrupt_model_fail_closed_lexicon_fallback_and_reload",
+        "passed": true,
+        "detail": "badOpen=false unloaded=true fallback=keyboard restored=true"
+      },
+      {
+        "name": "c5_offline_personalization_promote_rollback_and_wipe",
+        "passed": true,
+        "detail": "status=promoted fc=3->0 rollback=true"
+      }
+    ]
+  }
+}
