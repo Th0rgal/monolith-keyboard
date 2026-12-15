@@ -512,7 +512,7 @@ def main():
     ap.add_argument("--weights-out", type=Path, default=Path("c0/training/eval_c2/c3_ranker_weights.json"))
     ap.add_argument("--cpp-inc-out", type=Path, default=Path("c0/engine/src/c3_ranker_weights_default.inc"))
     ap.add_argument("--fast-bin", type=Path, default=Path("evidence/c1b-cmake/monolith_train_c3_fast"))
-    ap.add_argument("--epochs", type=int, default=36)
+    ap.add_argument("--epochs", type=int, default=48)
     ap.add_argument("--seed", type=int, default=20261214)
     args = ap.parse_args()
 
@@ -528,23 +528,45 @@ def main():
 
     print(f"Loaded {len(groups)} non-deterministic dev groups (train={len(train_groups)}, cal={len(cal_groups)})")
 
+    # Mask hard-blocked ineligible candidates out of the listwise training loss so the ranker
+    # only competes `raw` against eligible alternatives considered by `decideOnCommit`.
+    filtered_train = []
+    for grp in train_groups:
+        cands = grp["candidates"]
+        pos_idx = grp["pos_idx"]
+        nolm_pos = pos_idx
+        if pos_idx >= 0 and grp["slice"] == "real_word":
+            if cands[pos_idx]["features_nolm"][11] == 0.0:
+                nolm_pos = grp["raw_idx"]
+        kept_cands = []
+        new_pos = -1
+        new_nolm_pos = -1
+        for idx, c in enumerate(cands):
+            eligible = c["is_exact_raw"] or (classify_candidate_category(grp, c)[0] is not None)
+            if not eligible:
+                continue
+            new_i = len(kept_cands)
+            kept_cands.append(c)
+            if idx == pos_idx:
+                new_pos = new_i
+            if idx == nolm_pos:
+                new_nolm_pos = new_i
+        if len(kept_cands) >= 2 and new_pos >= 0:
+            filtered_train.append((grp, kept_cands, new_pos, new_nolm_pos))
+
+    print(f"Eligible-masked training groups: {len(filtered_train)} / {len(train_groups)}")
+
     model = MLP64x16(seed=args.seed)
     if args.fast_bin.is_file():
         with tempfile.TemporaryDirectory() as td:
             in_bin = Path(td) / "train_in.bin"
             out_bin = Path(td) / "train_out.bin"
             buf = bytearray()
-            buf += struct.pack("<I", len(train_groups))
-            for grp in train_groups:
-                cands = grp["candidates"]
-                pos_idx = grp["pos_idx"]
-                nolm_pos = pos_idx
-                if pos_idx >= 0 and grp["slice"] == "real_word":
-                    if cands[pos_idx]["features_nolm"][11] == 0.0:
-                        nolm_pos = grp["raw_idx"]
+            buf += struct.pack("<I", len(filtered_train))
+            for grp, kcands, pos_idx, nolm_pos in filtered_train:
                 sw = 2.6 if grp["intent"] == "keep" else 1.0
-                buf += struct.pack("<Iii f", len(cands), pos_idx, nolm_pos, sw)
-                for c in cands:
+                buf += struct.pack("<Iii f", len(kcands), pos_idx, nolm_pos, sw)
+                for c in kcands:
                     buf += struct.pack("<20f", *c["features"])
                     buf += struct.pack("<20f", *c["features_nolm"])
             in_bin.write_bytes(buf)

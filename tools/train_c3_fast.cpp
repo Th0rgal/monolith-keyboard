@@ -14,6 +14,12 @@ constexpr int kIn = 20;
 constexpr int kH1 = 64;
 constexpr int kH2 = 16;
 
+// Quality features wrt which candidate log-odds must be provably non-decreasing everywhere in R^20:
+// f5: spatial_logp, f6: prior_vs_best_alt, f7: unigram_logp, f8: unigram_vs_raw, f18: lm_vs_raw, f19: lm_vs_max
+constexpr bool isMonotoneQualityCol(int col) {
+    return col == 5 || col == 6 || col == 7 || col == 8 || col == 18 || col == 19;
+}
+
 struct Group {
     int32_t pos_idx = -1;
     int32_t nolm_pos_idx = -1;
@@ -21,6 +27,41 @@ struct Group {
     std::vector<std::array<float, kIn>> feats_lm;
     std::vector<std::array<float, kIn>> feats_nolm;
 };
+
+// Difference-of-two-monotone-ReLU sub-networks projection inside [20 -> 64 -> 16 -> 1]:
+// - Sub-network + (H1[0..31] -> H2[0..7]): w3 >= 0, w2 >= 0, w1[:, mono] >= 0
+// - Sub-network - (H1[32..63] -> H2[8..15]): w3 <= 0, w2 >= 0, w1[:, mono] <= 0
+// Preserves arbitrary (+/-) universal approximation over all 14 indicator/context features
+// while guaranteeing d(raw_mlp)/d(x_col) >= 0 everywhere in R^20 for col in {5,6,7,8,18,19}.
+void projectMonotone(std::vector<double>& w1, std::vector<double>& w2, std::vector<double>& w3) {
+    for (int j = 0; j < kH1; ++j) {
+        const size_t row1 = static_cast<size_t>(j) * kIn;
+        for (int col = 0; col < kIn; ++col) {
+            if (!isMonotoneQualityCol(col)) continue;
+            if (j < 32) {
+                if (w1[row1 + static_cast<size_t>(col)] < 0.0) w1[row1 + static_cast<size_t>(col)] = 0.0;
+            } else {
+                if (w1[row1 + static_cast<size_t>(col)] > 0.0) w1[row1 + static_cast<size_t>(col)] = 0.0;
+            }
+        }
+    }
+    for (int i = 0; i < kH2; ++i) {
+        const size_t row2 = static_cast<size_t>(i) * kH1;
+        for (int j = 0; j < kH1; ++j) {
+            const bool same_half = (i < 8 && j < 32) || (i >= 8 && j >= 32);
+            if (!same_half) {
+                w2[row2 + static_cast<size_t>(j)] = 0.0;
+            } else if (w2[row2 + static_cast<size_t>(j)] < 0.0) {
+                w2[row2 + static_cast<size_t>(j)] = 0.0;
+            }
+        }
+        if (i < 8) {
+            if (w3[static_cast<size_t>(i)] < 0.0) w3[static_cast<size_t>(i)] = 0.0;
+        } else {
+            if (w3[static_cast<size_t>(i)] > 0.0) w3[static_cast<size_t>(i)] = 0.0;
+        }
+    }
+}
 
 }  // namespace
 
@@ -60,11 +101,20 @@ int main(int argc, char** argv) {
     };
 
     auto w1 = initVec(kH1 * kIn, std::sqrt(2.0 / kIn));
-    std::vector<double> b1(kH1, 0.02);
-    auto w2 = initVec(kH2 * kH1, std::sqrt(2.0 / kH1));
-    std::vector<double> b2(kH2, 0.02);
-    auto w3 = initVec(kH2, std::sqrt(1.0 / kH2));
+    std::vector<double> b1(kH1, 0.05);
+    auto w2 = initVec(kH2 * kH1, std::sqrt(2.0 / 32.0));
+    std::vector<double> b2(kH2, 0.05);
+    auto w3 = initVec(kH2, std::sqrt(1.0 / 8.0));
+    for (int i = 0; i < kH2; ++i) {
+        w3[static_cast<size_t>(i)] = (i < 8) ? std::fabs(w3[static_cast<size_t>(i)])
+                                             : -std::fabs(w3[static_cast<size_t>(i)]);
+        for (int j = 0; j < kH1; ++j) {
+            w2[static_cast<size_t>(i) * kH1 + static_cast<size_t>(j)] =
+                std::fabs(w2[static_cast<size_t>(i) * kH1 + static_cast<size_t>(j)]);
+        }
+    }
     double b3 = 0.0;
+    projectMonotone(w1, w2, w3);
 
     std::vector<double> mw1(w1.size(), 0.0), vw1(w1.size(), 0.0);
     std::vector<double> mb1(b1.size(), 0.0), vb1(b1.size(), 0.0);
@@ -221,6 +271,8 @@ int main(int argc, char** argv) {
             mb3 = b1_adam * mb3 + (1.0 - b1_adam) * g3;
             vb3 = b2_adam * vb3 + (1.0 - b2_adam) * g3 * g3;
             b3 -= step_lr * (mb3 / (std::sqrt(vb3 / bc2) + eps));
+
+            projectMonotone(w1, w2, w3);
 
             ep_loss += batch_loss * inv_n;
             ++nb;
