@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="warm-stone" x1="36" y1="2" x2="36" y2="70" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8A386"/>
+      <stop offset="100%" stop-color="#968165"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm Stone rounded squircle tile -->
+  <path
+    d="M16,2 L56,2 C63.73,2 70,8.27 70,16 L70,56 C70,63.73 63.73,70 56,70 L16,70 C8.27,70 2,63.73 2,56 L2,16 C2,8.27 8.27,2 16,2 Z"
+    fill="url(#warm-stone)"
+    stroke="#7C6950"
+    stroke-width="1"/>
+
+  <!-- Mechanical keycap tapered skirt -->
+  <path
+    d="M20.11,19.42 Q20.11,16.75 22.92,16.75 L49.08,16.75 Q51.89,16.75 51.89,19.42 L55.97,50.5 Q56.53,55.42 51.61,55.42 L20.39,55.42 Q15.47,55.42 16.03,50.5 Z"
+    fill="#1B1510"/>
+
+  <!-- Cream keycap top dish -->
+  <path
+    d="M26.44,19.84 L45.56,19.84 C47.81,19.84 49.64,21.67 49.64,23.92 L49.64,41.22 C49.64,43.47 47.81,45.3 45.56,45.3 L26.44,45.3 C24.19,45.3 22.36,43.47 22.36,41.22 L22.36,23.92 C22.36,21.67 24.19,19.84 26.44,19.84 Z"
+    fill="#F4E9CF"/>
+
+  <!-- Tactile homing bar -->
+  <path
+    d="M32.27,38.55 L39.73,38.55 C40.31,38.55 40.78,39.02 40.78,39.6 C40.78,40.18 40.31,40.66 39.73,40.66 L32.27,40.66 C31.69,40.66 31.22,40.18 31.22,39.6 C31.22,39.02 31.69,38.55 32.27,38.55 Z"
+    fill="#1B1510"/>
+</svg>

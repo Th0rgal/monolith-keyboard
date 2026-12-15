@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="selection_toolbar_cut">Couper</string>
-    <string name="selection_toolbar_copy">Copier</string>
-    <string name="selection_toolbar_paste">Coller</string>
-    <string name="selection_toolbar_select_all">Tout sélectionner</string>
-</resources>

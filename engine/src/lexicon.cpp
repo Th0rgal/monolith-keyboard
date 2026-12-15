@@ -494,6 +494,57 @@ std::vector<Candidate> Lexicon::generateCandidates(
         }
     }
 
+    // 3. Multi-slip neighbor & truncated-prefix rescue for long fast-typed words (n >= 7, e.g.
+    // "chridtnss" -> "christmas" with 3 adjacent neighbor slips, or "ortjogrsoyiq" -> "orthographique").
+    // Only runs when ed <= 2 found no plausible dictionary match, keeping normal typing overhead zero.
+    bool has_close_dict = false;
+    for (const auto& r : results) {
+        if (!r.is_exact_raw && r.edit_distance <= 2 && r.spatial_logp > -5.6f && r.unigram_logp > -14.2f) {
+            has_close_dict = true;
+            break;
+        }
+    }
+    if (n >= 7 && !has_close_dict) {
+        const int rescue_ed = (n >= 10) ? 4 : 3;
+        const int r_lo = std::max(5, n - 1);
+        const int r_hi = std::min(static_cast<int>(by_folded_len_.size()) - 1, n + 3);
+        for (int L = r_lo; L <= r_hi; ++L) {
+            for (uint32_t leader_idx : by_folded_len_[L]) {
+                const auto& e = entries_[leader_idx];
+                if (e.folded == folded) continue;
+                if (e.log_freq < -14.8f && !(e.flags & kLangPersonal)) continue;
+                if (e.folded[0] != folded[0] && !spatial.isNeighbor(folded[0], e.folded[0])) continue;
+
+                // Compare against full word if length within +1, or against n-char prefix for truncated long words
+                if (L <= n + 1) {
+                    uint32_t cmask = 0;
+                    for (char ch : e.folded) {
+                        if (ch >= 'a' && ch <= 'z') cmask |= (1u << (ch - 'a'));
+                    }
+                    if (__builtin_popcount(cmask & ~typed_mask) > rescue_ed) continue;
+                    if (__builtin_popcount(typed_mask & ~cmask) > rescue_ed) continue;
+
+                    auto [ed, sp_lp] = scoreSpatialAlignment(folded, e.folded, touches, spatial, rescue_ed);
+                    // Require tight per-edit spatial proximity (genuine adjacent-key neighbor slips only)
+                    if (ed > max_ed && ed <= rescue_ed && sp_lp >= -2.55f * static_cast<float>(ed)) {
+                        pushGroup(leader_idx, ed, sp_lp);
+                    }
+                } else if (n >= 9) {
+                    const std::string pref = e.folded.substr(0, static_cast<size_t>(n));
+                    auto [ed_p, sp_p] = scoreSpatialAlignment(folded, pref, touches, spatial, rescue_ed);
+                    if (ed_p <= rescue_ed && sp_p >= -2.45f * static_cast<float>(ed_p)) {
+                        const int extra_tail = L - n;
+                        const int eff_ed = std::min(4, ed_p + (extra_tail + 1) / 2);
+                        const float eff_sp = sp_p - 1.15f * static_cast<float>(extra_tail);
+                        if (eff_sp > -12.5f) {
+                            pushGroup(leader_idx, eff_ed, eff_sp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Sort and keep top candidates (deduplicating by word)
     std::sort(results.begin(), results.end(), [](const Candidate& a, const Candidate& b) {
         return a.total_score > b.total_score;

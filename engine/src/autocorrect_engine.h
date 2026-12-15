@@ -24,7 +24,14 @@ struct SubtletyConfig {
     float lm_weight = 1.05f;
     float max_oov_spatial_penalty_ed1 = -6.2f;
     float max_oov_spatial_penalty_ed2 = -9.5f;
+    float ranker_oov_ed1_offset = 0.0f;
+    float ranker_oov_ed2_offset = 0.0f;
+    float ranker_accent_oov_offset = 0.0f;
+    float min_ed2_unigram = -13.5f;
+    float strong_lm_oov_rescue_nats = 15.5f;
+    float merged_words_min_lm_gain = 10.5f;
     bool allow_ed2_autocorrect = true;
+    bool allow_multi_slip_rescue = true;
     bool allow_valid_word_override = true;
     int lm_budget_ms = 22;
 
@@ -36,7 +43,13 @@ struct SubtletyConfig {
                 c.accent_restore_min_margin = 0.75f;
                 c.max_oov_spatial_penalty_ed1 = -3.4f;
                 c.max_oov_spatial_penalty_ed2 = -4.5f;
+                c.ranker_oov_ed1_offset = 1.20f;
+                c.ranker_oov_ed2_offset = 99.0f;
+                c.ranker_accent_oov_offset = 0.50f;
+                c.strong_lm_oov_rescue_nats = 99.0f;
+                c.merged_words_min_lm_gain = 99.0f;
                 c.allow_ed2_autocorrect = false;
+                c.allow_multi_slip_rescue = false;
                 c.allow_valid_word_override = false;
                 break;
             case SubtletyPreset::BALANCED_IOS:
@@ -44,15 +57,29 @@ struct SubtletyConfig {
                 c.accent_restore_min_margin = 0.35f;
                 c.max_oov_spatial_penalty_ed1 = -6.2f;
                 c.max_oov_spatial_penalty_ed2 = -9.5f;
+                c.ranker_oov_ed1_offset = 0.0f;
+                c.ranker_oov_ed2_offset = 0.0f;
+                c.ranker_accent_oov_offset = 0.0f;
+                c.min_ed2_unigram = -13.5f;
+                c.strong_lm_oov_rescue_nats = 15.5f;
+                c.merged_words_min_lm_gain = 10.5f;
                 c.allow_ed2_autocorrect = true;
+                c.allow_multi_slip_rescue = true;
                 c.allow_valid_word_override = true;
                 break;
             case SubtletyPreset::HELPFUL:
-                c.valid_word_min_lm_gap = 2.2f;
-                c.accent_restore_min_margin = 0.20f;
-                c.max_oov_spatial_penalty_ed1 = -7.5f;
-                c.max_oov_spatial_penalty_ed2 = -11.0f;
+                c.valid_word_min_lm_gap = 1.6f;
+                c.accent_restore_min_margin = 0.15f;
+                c.max_oov_spatial_penalty_ed1 = -8.2f;
+                c.max_oov_spatial_penalty_ed2 = -12.0f;
+                c.ranker_oov_ed1_offset = -1.50f;
+                c.ranker_oov_ed2_offset = -3.50f;
+                c.ranker_accent_oov_offset = -0.75f;
+                c.min_ed2_unigram = -15.2f;
+                c.strong_lm_oov_rescue_nats = 10.0f;
+                c.merged_words_min_lm_gain = 6.5f;
                 c.allow_ed2_autocorrect = true;
+                c.allow_multi_slip_rescue = true;
                 c.allow_valid_word_override = true;
                 break;
         }

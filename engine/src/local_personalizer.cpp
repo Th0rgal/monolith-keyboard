@@ -628,9 +628,16 @@ PersonalizeReport LocalPersonalizer::run(
     };
     candidate_engine.ranker().clearPersonalHead();
 
+    const size_t head_cap = cfg.max_head_train_events > 0
+        ? static_cast<size_t>(cfg.max_head_train_events)
+        : train_ev.size();
+    const size_t head_start = train_ev.size() > head_cap ? (train_ev.size() - head_cap) : 0;
+
     std::vector<HeadSample> head_samples;
-    head_samples.reserve(train_ev.size());
-    for (const auto& ev : train_ev) {
+    head_samples.reserve(train_ev.size() - head_start);
+    for (size_t ti = head_start; ti < train_ev.size(); ++ti) {
+        if (((ti - head_start) & 7u) == 0u && checkAbort()) return rep;
+        const auto& ev = train_ev[ti];
         candidate_engine.resetLanguageModel();
         CommitCandidateGroup grp =
             candidate_engine.inspectCommitCandidates(ev.display_id, ev.raw_typed, ev.touches, ev.context_prev);
@@ -741,9 +748,19 @@ PersonalizeReport LocalPersonalizer::run(
     if (checkAbort()) return rep;
 
     // 4. Evaluate Frozen/Last-Good Baseline vs Candidate on Chronological Later Local Holdout
-    const HoldoutMetrics base_m = evaluateEvents(baseline_engine, holdout_ev);
+    const size_t holdout_cap = cfg.max_holdout_eval_events > 0
+        ? static_cast<size_t>(cfg.max_holdout_eval_events)
+        : holdout_ev.size();
+    std::vector<PersonalCorrectionEvent> eval_holdout(
+        holdout_ev.size() > holdout_cap
+            ? (holdout_ev.end() - static_cast<std::ptrdiff_t>(holdout_cap))
+            : holdout_ev.begin(),
+        holdout_ev.end());
+    rep.holdout_events = eval_holdout.size();
+
+    const HoldoutMetrics base_m = evaluateEvents(baseline_engine, eval_holdout);
     if (checkAbort()) return rep;
-    const HoldoutMetrics cand_m = evaluateEvents(candidate_engine, holdout_ev);
+    const HoldoutMetrics cand_m = evaluateEvents(candidate_engine, eval_holdout);
     if (checkAbort()) return rep;
 
     rep.holdout_keep_events = base_m.keep_total;

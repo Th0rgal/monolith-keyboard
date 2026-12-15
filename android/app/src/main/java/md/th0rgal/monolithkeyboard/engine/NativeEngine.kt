@@ -45,7 +45,7 @@ class NativeEngine(ime: Boolean = false) {
     private val lock = ReentrantLock()
     private val cancelLock = ReentrantLock()
     @Volatile private var closed = false
-    @Volatile private var status = "Initialisation"
+    @Volatile private var status = "Initializing"
     @Volatile private var preset = 1
     private var appliedPreset = 1
     private var ptr: Long = 0L
@@ -161,17 +161,17 @@ class NativeEngine(ime: Boolean = false) {
         threads: Int = DEFAULT_CPU_THREADS,
         maxCtx: Int = DEFAULT_MAX_CTX
     ): Boolean = access(false, wait = true) {
-        status = "lean-infer · Chargement du modèle"
+        status = "lean-infer · Loading model"
         loadedPath = null
         val tokPath = tokenizerFile?.absolutePath.orEmpty()
         val ok = nativeOpenModel(ptr, linferFile.absolutePath, tokPath, threads, maxCtx)
         status = when {
             ok -> nativeModelStatus(ptr)
-            !linferFile.isFile -> "lean-infer · Modèle .linfer absent (mode lexique)"
-            !linferFile.canRead() -> "lean-infer · Modèle .linfer illisible (mode lexique)"
+            !linferFile.isFile -> "lean-infer · Missing .linfer pack (lexicon mode)"
+            !linferFile.canRead() -> "lean-infer · Unreadable .linfer pack (lexicon mode)"
             else -> {
-                val err = nativeModelError(ptr).ifBlank { "modèle incompatible" }
-                "lean-infer · Échec ($err) · mode lexique"
+                val err = nativeModelError(ptr).ifBlank { "incompatible model" }
+                "lean-infer · Failed ($err) · lexicon mode"
             }
         }
         if (ok) loadedPath = linferFile.absolutePath
@@ -204,7 +204,7 @@ class NativeEngine(ime: Boolean = false) {
         access(Unit, wait = true) {
             nativeCloseModel(ptr)
             loadedPath = null
-            status = "lean-infer · Déchargé (mode lexique)"
+            status = "lean-infer · Unloaded (lexicon mode)"
         }
     }
 
@@ -642,7 +642,7 @@ class NativeEngine(ime: Boolean = false) {
         const val DEFAULT_MAX_CTX = 128
 
         private val activeIme = AtomicReference<NativeEngine?>()
-        fun imeStatus(): String = activeIme.get()?.status ?: "Clavier non initialisé"
+        fun imeStatus(): String = activeIme.get()?.status ?: "Keyboard not initialized"
         private const val TAG = "MonolithEngine"
     }
 }
