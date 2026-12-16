@@ -153,14 +153,20 @@ std::pair<int, float> scoreSpatialAlignment(
                     float sub_pen = 0.0f;
                     if (!eq) {
                         if (has_touches) {
-                            float lp_target = spatial.logProbTouchGivenKey(touches[i - 1], cand[j - 1]);
-                            float lp_typed = spatial.logProbTouchGivenKey(touches[i - 1], typed[i - 1]);
-                            // Relative log-likelihood penalty (smaller when touch actually landed near target!)
-                            sub_pen = std::max(0.35f, (lp_typed - lp_target) * 0.62f + 0.45f);
-                            // Direct QWERTY neighbor slips should never be penalized like wild taps
-                            if (spatial.isNeighbor(typed[i - 1], cand[j - 1])) {
-                                sub_pen = std::min(sub_pen, 2.35f);
-                            }
+                            const auto& gt = spatial.keyStats(cand[j - 1]);
+                            const auto& gr = spatial.keyStats(typed[i - 1]);
+                            const float dtx = (touches[i - 1].x - (gt.cx + gt.mx)) * 10.0f;
+                            const float dty = (touches[i - 1].y - (gt.cy + gt.my)) * 3.0f;
+                            const float drx = (touches[i - 1].x - (gr.cx + gr.mx)) * 10.0f;
+                            const float dry = (touches[i - 1].y - (gr.cy + gr.my)) * 3.0f;
+                            const float d2_target = dtx * dtx + dty * dty;
+                            const float d2_typed = drx * drx + dry * dry;
+                            const float d_key = spatial.keyDistance(typed[i - 1], cand[j - 1]);
+                            const float max_cap = 0.55f + 1.45f * d_key * d_key;
+                            sub_pen = std::clamp(
+                                0.35f + 1.35f * std::max(0.0f, d2_target - d2_typed),
+                                0.35f,
+                                max_cap);
                         } else {
                             sub_pen = -spatial.keyProximityLogProb(typed[i - 1], cand[j - 1]);
                         }
@@ -361,13 +367,13 @@ size_t Lexicon::loadPersonalWords(const std::string& path) {
         auto it = exact_index_.find(lw);
         if (it != exact_index_.end()) {
             entries_[it->second].flags |= kLangPersonal;
-            entries_[it->second].log_freq = std::max(entries_[it->second].log_freq, -4.5f);
+            entries_[it->second].log_freq = std::max(entries_[it->second].log_freq, -7.8f);
         } else {
             LexiconEntry e;
             e.folded = std::move(folded);
             e.word = std::move(w);
             e.flags = kLangPersonal | kLangFr | kLangEn | (lw != e.folded ? kFlagAccentOrApos : 0);
-            e.log_freq = -4.5f;
+            e.log_freq = -8.2f;
             entries_.push_back(std::move(e));
         }
         ++added;
@@ -494,9 +500,77 @@ std::vector<Candidate> Lexicon::generateCandidates(
         }
     }
 
-    // 3. Multi-slip neighbor & truncated-prefix rescue for long fast-typed words (n >= 7, e.g.
-    // "chridtnss" -> "christmas" with 3 adjacent neighbor slips, or "ortjogrsoyiq" -> "orthographique").
-    // Only runs when ed <= 2 found no plausible dictionary match, keeping normal typing overhead zero.
+    // 2b. Fast L1-cached continuous 2D keyboard-distance scan over same-length words (L == n, n >= 5).
+    // Runs unconditionally (even when an ed <= 2 word like "donnent" exists!) so words with 3-4 tiny
+    // 1.0-key horizontal neighbor slips (e.g. "connebt" -> "comment": n->m, n->m, b->n; or
+    // "chridtnss" -> "christmas") enter the candidate pool by physical keyboard distance (< 20 us).
+    if (n >= 5 && n < static_cast<int>(by_folded_len_.size())) {
+        const bool has_t = (static_cast<int>(touches.size()) == n);
+        float tap_pen[32][26];
+        for (int i = 0; i < n; ++i) {
+            const char tc = folded[static_cast<size_t>(i)];
+            const auto& gr = spatial.keyStats(tc);
+            float d2_typed = 0.0f;
+            if (has_t) {
+                const float drx = (touches[static_cast<size_t>(i)].x - (gr.cx + gr.mx)) * 10.0f;
+                const float dry = (touches[static_cast<size_t>(i)].y - (gr.cy + gr.my)) * 3.0f;
+                d2_typed = drx * drx + dry * dry;
+            }
+            for (int c = 0; c < 26; ++c) {
+                const char kc = static_cast<char>('a' + c);
+                if (kc == tc) {
+                    tap_pen[i][c] = 0.0f;
+                } else if (has_t) {
+                    const auto& gt = spatial.keyStats(kc);
+                    const float dtx = (touches[static_cast<size_t>(i)].x - (gt.cx + gt.mx)) * 10.0f;
+                    const float dty = (touches[static_cast<size_t>(i)].y - (gt.cy + gt.my)) * 3.0f;
+                    const float d2_target = dtx * dtx + dty * dty;
+                    const float d_key = spatial.keyDistance(tc, kc);
+                    const float max_cap = 0.55f + 1.45f * d_key * d_key;
+                    tap_pen[i][c] = std::clamp(
+                        0.35f + 1.35f * std::max(0.0f, d2_target - d2_typed),
+                        0.35f,
+                        max_cap);
+                } else {
+                    tap_pen[i][c] = -spatial.keyProximityLogProb(tc, kc);
+                }
+            }
+        }
+
+        const int max_slips = std::min(4, (n + 1) / 2);
+        const float max_cost = 2.20f * static_cast<float>(max_slips) + 0.35f;
+        for (uint32_t leader_idx : by_folded_len_[static_cast<size_t>(n)]) {
+            const auto& e = entries_[leader_idx];
+            if (e.folded == folded) continue;
+            if (e.log_freq < -14.2f && !(e.flags & kLangPersonal)) continue;
+            if (e.folded[0] != folded[0] && !spatial.isNeighbor(folded[0], e.folded[0])) continue;
+
+            float cost = 0.0f;
+            int slips = 0;
+            for (int i = 0; i < n; ++i) {
+                const char kc = e.folded[static_cast<size_t>(i)];
+                if (kc != folded[static_cast<size_t>(i)]) {
+                    ++slips;
+                    if (slips > max_slips) {
+                        cost = max_cost + 1.0f;
+                        break;
+                    }
+                    if (kc >= 'a' && kc <= 'z') {
+                        cost += tap_pen[i][kc - 'a'];
+                    } else {
+                        cost += 5.0f;
+                    }
+                    if (cost > max_cost) break;
+                }
+            }
+            // Only add ed >= 3 here (ed <= 2 were already added in pass 2)
+            if (slips > max_ed && slips <= max_slips && cost <= max_cost) {
+                pushGroup(leader_idx, slips, -cost);
+            }
+        }
+    }
+
+    // 3. Multi-slip length-mismatch & truncated-prefix rescue for long fast-typed words (n >= 7)
     bool has_close_dict = false;
     for (const auto& r : results) {
         if (!r.is_exact_raw && r.edit_distance <= 2 && r.spatial_logp > -5.6f && r.unigram_logp > -14.2f) {
