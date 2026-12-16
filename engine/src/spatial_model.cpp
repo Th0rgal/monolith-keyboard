@@ -93,7 +93,10 @@ float SpatialModel::keyDistance(char a, char b) const {
 
 bool SpatialModel::isNeighbor(char a, char b) const {
     if (a == b) return true;
-    return keyDistance(a, b) <= 1.48f;
+    // On the 10-col home row (a..l + ') above 7-col bottom row (z..m), left-diagonal neighbors
+    // (a-z, s-x, d-c, f-v, g-b, h-n, j-m) sit at dx=1.5, dy=1.0 -> d=1.803, while 2-keys-apart
+    // horizontal keys sit at d=2.00. 1.85f includes all true horizontal/vertical/diagonal neighbors.
+    return keyDistance(a, b) <= 1.85f;
 }
 
 float SpatialModel::keyProximityLogProb(char typed_key, char target_key) const {

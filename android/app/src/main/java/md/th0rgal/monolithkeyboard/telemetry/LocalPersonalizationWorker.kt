@@ -103,7 +103,7 @@ object DeviceSafetyMonitor {
 object LocalPersonalizationScheduler {
     private const val TAG = "MonolithLocalC5"
     const val JOB_ID = 0x4D4C4335 // "MLC5"
-    private const val PERIODIC_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val PERIODIC_INTERVAL_MS = 6L * 60L * 60L * 1000L
     const val MAX_WALL_BUDGET_MS = 15000
 
     const val KEY_PERSONALIZATION_OPT_IN = "local_personalization_opt_in"
@@ -125,7 +125,8 @@ object LocalPersonalizationScheduler {
             return
         }
         val existing = js.allPendingJobs.firstOrNull { it.id == JOB_ID }
-        if (existing != null) return
+        if (existing != null && existing.intervalMillis == PERIODIC_INTERVAL_MS) return
+        if (existing != null) js.cancel(JOB_ID)
 
         val job = JobInfo.Builder(JOB_ID, ComponentName(appCtx, LocalPersonalizationJobService::class.java))
             .setRequiresCharging(true)
