@@ -95,7 +95,7 @@ struct SubtletyConfig {
                 c.ranker_oov_ed2_offset = -5.50f;
                 c.ranker_accent_oov_offset = -2.00f;
                 c.ranker_accent_in_lex_offset = -2.20f;
-                c.ranker_valid_word_offset = -3.40f;
+                c.ranker_valid_word_offset = -3.00f;
                 c.active_lm_rerank_weight = 0.42f;
                 c.min_ed2_unigram = -15.5f;
                 c.strong_lm_oov_rescue_nats = 5.5f;
