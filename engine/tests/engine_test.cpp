@@ -468,6 +468,30 @@ int main(int argc, char** argv) {
             auto d_el2 = eng.decideOnCommit(0, "dlavis", {}, "changer ");
             check(d_el2.was_autocorrected && d_el2.commit_text == "d'avis",
                   "Row-2 'l'<->''' slipped-apostrophe elision rescue: dlavis -> " + d_el2.commit_text);
+
+            auto d_llama = eng.decideOnCommit(0, "llaam", {}, "tester le modèle ");
+            check(d_llama.was_autocorrected && d_llama.commit_text == "llama",
+                  "Double-l transposition avoids false l' elision: llaam -> " + d_llama.commit_text);
+
+            auto d_diag = eng.decideOnCommit(0, "zvec", {}, "je viens ");
+            check(d_diag.was_autocorrected && d_diag.commit_text == "avec",
+                  "10-col diagonal a<->z first-char slip: zvec -> " + d_diag.commit_text);
+
+            auto d_form = eng.decideOnCommit(0, "form", {}, "this message came ");
+            check(d_form.was_autocorrected && d_form.commit_text == "from",
+                  "Active real-word contextual transposition: form -> " + d_form.commit_text);
+
+            auto d_su = eng.decideOnCommit(0, "su", {}, "je vais ");
+            check(d_su.was_autocorrected && d_su.commit_text == "au",
+                  "Active 2-letter real-word contextual slip: su -> " + d_su.commit_text);
+
+            auto d_nicely = eng.decideOnCommit(0, "nciely", {}, "if it ran ");
+            check(d_nicely.was_autocorrected && d_nicely.commit_text == "nicely",
+                  "Transposition fix: nciely -> " + d_nicely.commit_text);
+
+            auto d_ver = eng.decideOnCommit(0, "verison", {}, "running the last ");
+            check(d_ver.was_autocorrected && d_ver.commit_text == "version",
+                  "Transposition fix: verison -> " + d_ver.commit_text);
         }
         eng.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
     }

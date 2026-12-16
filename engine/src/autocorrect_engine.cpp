@@ -465,7 +465,7 @@ CommitCandidateGroup AutocorrectEngine::inspectCommitCandidates(
 
     bool scored = false;
     if (scorer_.isLoaded() && context_before.find_first_not_of(" \t\r\n") != std::string::npos &&
-        raw_folded.size() > 2) {
+        raw_folded.size() >= 2) {
         auto lm_scores = scorer_.scoreCandidates(context_before, cand_words, cfg_.lm_budget_ms, &grp.score_outcome);
         if (lm_scores.size() == cands.size()) {
             scored = true;
@@ -538,6 +538,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         auto isCandidateEligible = [&](size_t cidx) -> bool {
             const auto& cand = grp.candidates[cidx];
             if (cand.is_exact_raw || cand.word.empty()) return false;
+            if (wlen >= 2 && cand.folded.size() < 2) return false;
             if (cand.word.back() == '\'') return false;
             if (cand.word.size() >= 3 && cand.word.compare(cand.word.size() - 3, 3, "\xE2\x80\x99") == 0) return false;
             const std::string full = grp.prefix + grp.cased_words[cidx];
@@ -555,15 +556,29 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 return (cand.unigram_logp > -15.5f || (cand.flags & kLangPersonal) != 0);
             }
             if (raw_exact) {
-                return cfg_.allow_valid_word_override && !(rflags & (kLangPersonal | kLangTech)) &&
-                       wlen > 2 && cand.edit_distance == 1 && cand.spatial_logp > -3.4f;
+                if (!cfg_.allow_valid_word_override || (rflags & (kLangPersonal | kLangTech)) != 0 ||
+                    cand.edit_distance != 1) {
+                    return false;
+                }
+                if (wlen == 2) {
+                    return cfg_.allow_short_valid_word_override && cand.spatial_logp > -4.2f &&
+                           cand.unigram_logp > -8.8f;
+                }
+                return wlen > 2 && cand.spatial_logp > cfg_.max_valid_word_spatial_penalty;
             }
             if (wlen == 2) {
-                return cand.edit_distance == 1 && cand.spatial_logp > -4.6f && cand.unigram_logp > -8.6f;
+                const float sp_floor = (cfg_.ranker_oov_ed1_offset < -2.0f) ? -7.2f : -4.6f;
+                const float uni_floor = (cfg_.ranker_oov_ed1_offset < -2.0f) ? -10.0f : -8.6f;
+                return cand.edit_distance == 1 && cand.spatial_logp > sp_floor && cand.unigram_logp > uni_floor;
             }
             if (wlen >= 3) {
                 if (cand.edit_distance == 1 && cand.spatial_logp > cfg_.max_oov_spatial_penalty_ed1 &&
                     (cand.unigram_logp > -15.2f || (cand.flags & kLangPersonal) != 0)) {
+                    return true;
+                }
+                if (cfg_.allow_ed2_on_len3 && cand.edit_distance == 2 && wlen == 3 &&
+                    cand.spatial_logp > -5.0f &&
+                    (cand.unigram_logp > -9.5f || (cand.flags & kLangPersonal) != 0)) {
                     return true;
                 }
                 if (cfg_.allow_ed2_autocorrect && cand.edit_distance == 2 && wlen >= 4 &&
@@ -584,15 +599,22 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         float raw_logit = 0.0f;
         float raw_lm_logp = -35.0f;
         bool found_raw = false;
-        const RankedCandidate* best_alt_rc = nullptr;
         for (const auto& rc : ranked) {
             const auto& c = grp.candidates[rc.cand_index];
             if (c.is_exact_raw && !found_raw) {
                 raw_logit = rc.logit;
                 raw_lm_logp = c.lm_logp;
                 found_raw = true;
-            } else if (!c.is_exact_raw && !best_alt_rc && isCandidateEligible(rc.cand_index)) {
+                break;
+            }
+        }
+
+        const RankedCandidate* best_alt_rc = nullptr;
+        for (const auto& rc : ranked) {
+            const auto& c = grp.candidates[rc.cand_index];
+            if (!c.is_exact_raw && isCandidateEligible(rc.cand_index)) {
                 best_alt_rc = &rc;
+                break;
             }
         }
 
@@ -627,8 +649,6 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                     if (c0 == 'd' || c0 == 'j' || c0 == 'n' || c0 == 'm' || c0 == 't') {
                         el_len = 1;
                         impossible_onset = true;
-                    } else if (c0 == 'c' || c0 == 's' || c0 == 'l') {
-                        el_len = 1;
                     }
                 }
                 if (el_len > 0 && el_len + 1 < raw_typed.size()) {
@@ -785,7 +805,10 @@ CommitDecision AutocorrectEngine::decideOnCommit(
         const Candidate& best = grp.candidates[best_alt_rc->cand_index];
         const std::string& best_stem_cased = grp.cased_words[best_alt_rc->cand_index];
         const std::string best_full = grp.prefix + best_stem_cased;
-        const float margin = best_alt_rc->logit - (found_raw ? raw_logit : 0.0f);
+        const float lm_gain = (grp.ranker_ctx.lm_scored && found_raw) ? (best.lm_logp - raw_lm_logp) : 0.0f;
+        const float base_margin = best_alt_rc->logit - (found_raw ? raw_logit : 0.0f);
+        const float margin = base_margin +
+            ((cfg_.active_lm_rerank_weight > 0.0f && lm_gain > 0.0f) ? cfg_.active_lm_rerank_weight * lm_gain : 0.0f);
 
         bool accept_change = false;
         bool accent_only = false;
@@ -806,9 +829,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                         accept_change = false;
                     } else if (best_fr_only && (rflags & kLangEn) && !(rflags & kLangFr) && fr_aff < -0.05f) {
                         accept_change = false;
-                    } else if (!(rflags & (kLangPersonal | kLangTech)) &&
-                               margin >= tau.tau_accent_in_lex + preset_acc_off) {
-                        accept_change = true;
+                    } else if (!(rflags & (kLangPersonal | kLangTech))) {
+                        if (base_margin >= tau.tau_accent_in_lex + preset_acc_off) {
+                            accept_change = true;
+                        } else if (cfg_.ranker_accent_in_lex_offset < 0.0f &&
+                                   grp.ranker_ctx.lm_scored && found_raw && lm_gain >= 1.15f &&
+                                   margin >= tau.tau_accent_in_lex + cfg_.ranker_accent_in_lex_offset) {
+                            accept_change = true;
+                        }
                     }
                 } else {
                     if ((best.unigram_logp > -15.5f || (best.flags & kLangPersonal) != 0) &&
@@ -817,22 +845,39 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                     }
                 }
             } else if (raw_exact) {
-                // Valid dictionary word override (e.g., clod->cold, maid->mais, pain->plan, pad->pas)
+                // Valid dictionary word override (e.g., clod->cold, form->from, sont->son, maid->mais, su->au)
                 if (cfg_.allow_valid_word_override &&
                     !(rflags & (kLangPersonal | kLangTech)) &&
-                    wlen > 2 &&
-                    best.edit_distance == 1 &&
-                    best.spatial_logp > -3.4f) {
-                    const float preset_vw_off = 0.5f * (cfg_.valid_word_min_lm_gap - 3.2f);
-                    if (margin >= tau.tau_valid_word + preset_vw_off) {
-                        accept_change = true;
+                    best.edit_distance == 1) {
+                    if (wlen == 2) {
+                        if (cfg_.allow_short_valid_word_override &&
+                            !grp.ranker_ctx.mid_sentence_capitalized &&
+                            best.spatial_logp > -4.2f && best.unigram_logp > -8.8f &&
+                            grp.ranker_ctx.lm_scored && found_raw && lm_gain >= 2.8f) {
+                            accept_change = true;
+                        }
+                    } else if (wlen > 2) {
+                        if (best.spatial_logp > -3.4f && base_margin >= tau.tau_valid_word) {
+                            accept_change = true;
+                        } else if (cfg_.ranker_valid_word_offset < 0.0f &&
+                                   !grp.ranker_ctx.mid_sentence_capitalized &&
+                                   best.spatial_logp > cfg_.max_valid_word_spatial_penalty &&
+                                   grp.ranker_ctx.lm_scored && found_raw) {
+                            const float req_lm_gain = (grp.ranker_ctx.raw_unigram > -8.2f) ? 3.5f : 2.35f;
+                            if (lm_gain >= req_lm_gain &&
+                                margin >= tau.tau_valid_word + cfg_.ranker_valid_word_offset) {
+                                accept_change = true;
+                            }
+                        }
                     }
                 }
             } else {
                 // Genuine OOV word: abstain on clean proper nouns / unknown identifiers, rescue real typos
                 if (wlen == 2) {
-                    if (best.edit_distance == 1 && best.spatial_logp > -4.6f &&
-                        best.unigram_logp > -8.6f &&
+                    const float sp_floor = (cfg_.ranker_oov_ed1_offset < -2.0f) ? -7.2f : -4.6f;
+                    const float uni_floor = (cfg_.ranker_oov_ed1_offset < -2.0f) ? -10.0f : -8.6f;
+                    if (best.edit_distance == 1 && best.spatial_logp > sp_floor &&
+                        best.unigram_logp > uni_floor &&
                         margin >= tau.tau_oov_ed1 - 1.2f + cfg_.ranker_oov_ed1_offset) {
                         accept_change = true;
                     }
@@ -841,6 +886,14 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                         best.spatial_logp > cfg_.max_oov_spatial_penalty_ed1 &&
                         (best.unigram_logp > -15.2f || (best.flags & kLangPersonal) != 0) &&
                         margin >= tau.tau_oov_ed1 + cfg_.ranker_oov_ed1_offset) {
+                        accept_change = true;
+                    } else if (cfg_.allow_ed2_on_len3 &&
+                               best.edit_distance == 2 && wlen == 3 &&
+                               !grp.ranker_ctx.mid_sentence_capitalized &&
+                               best.spatial_logp > -5.0f &&
+                               (best.unigram_logp > -9.5f || (best.flags & kLangPersonal) != 0) &&
+                               grp.ranker_ctx.lm_scored && found_raw && lm_gain >= 3.8f &&
+                               margin >= tau.tau_oov_ed2 + cfg_.ranker_oov_ed2_offset) {
                         accept_change = true;
                     } else if (cfg_.allow_ed2_autocorrect &&
                                best.edit_distance == 2 &&

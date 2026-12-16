@@ -177,8 +177,8 @@ std::pair<int, float> scoreSpatialAlignment(
                 int new_ed = ed[i - 2][j - 2] + 1;
                 if (new_ed <= max_ed) {
                     float c = cost[i - 2][j - 2] + kTransCost;
-                    if (c < cost[i][j]) {
-                        cost[i][j] = c;
+                    if (c < cost[i][j] || (new_ed < ed[i][j] && c <= cost[i][j] + 0.90f)) {
+                        cost[i][j] = std::min(cost[i][j], c);
                         ed[i][j] = new_ed;
                     }
                 }

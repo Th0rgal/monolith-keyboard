@@ -631,7 +631,8 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             refreshTopBarState()
         }
         if (composing.isNotEmpty() && (nowSelected || newSelStart < 0 ||
-                (newSelStart != candidatesEnd && composingTarget?.end != newSelStart))) {
+                (newSelStart != candidatesEnd && composingTarget?.end != newSelStart &&
+                    composingTarget?.matches(currentInputConnection?.cursorWindow()) != true))) {
             currentInputConnection?.finishComposingText()
             clearComposingState()
             clearSuggestions()
