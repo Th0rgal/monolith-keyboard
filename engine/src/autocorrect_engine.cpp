@@ -217,7 +217,7 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
     }
 
     if (auto part = splitElision(lexicon_, raw_typed, touches)) {
-        auto suggestions = suggestWhileTyping(display_id, part->stem, part->touches, context_before + " de ");
+        auto suggestions = suggestWhileTyping(display_id, part->stem, part->touches, context_before + part->prefix);
         for (const auto& suggestion : suggestions) {
             std::string full = part->prefix + suggestion;
             if (std::find(out.begin(), out.end(), full) == out.end()) {
@@ -228,8 +228,56 @@ std::vector<std::string> AutocorrectEngine::suggestWhileTyping(
         if (!out.empty()) return out;
     }
 
+    auto hasAsciiVowel = [](const std::string& f) -> bool {
+        for (char ch : f) {
+            if (ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y') return true;
+        }
+        return false;
+    };
+
     const auto& sp = spatialFor(display_id);
-    auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 6);
+    auto cands = lexicon_.generateCandidates(raw_typed, touches, sp, fr_affinity_, 10);
+    cands.erase(
+        std::remove_if(cands.begin(), cands.end(), [&](const Candidate& c) {
+            return !c.is_exact_raw && c.edit_distance > 0 && (c.flags & kLangPersonal) != 0 &&
+                   c.folded.size() >= 3 && !hasAsciiVowel(c.folded);
+        }),
+        cands.end());
+
+    const std::string raw_folded = Lexicon::foldAscii(raw_typed);
+    if (!cands.empty() && scorer_.isLoaded() && raw_folded.size() >= 2 &&
+        context_before.find_first_not_of(" \t\r\n") != std::string::npos) {
+        std::vector<std::string> cand_words;
+        cand_words.reserve(cands.size());
+        for (const auto& c : cands) {
+            cand_words.push_back(c.is_exact_raw ? raw_typed : shape.matchCasing(c.word));
+        }
+        auto lm_scores = scorer_.scoreCandidates(context_before, cand_words, std::min(14, cfg_.lm_budget_ms));
+        if (lm_scores.size() == cands.size()) {
+            const int32_t wlen = static_cast<int32_t>(raw_folded.size());
+            for (size_t i = 0; i < cands.size(); ++i) {
+                auto& c = cands[i];
+                c.lm_logp = lm_scores[i];
+                const bool c_fr = (c.flags & kLangFr) != 0;
+                const bool c_en = (c.flags & kLangEn) != 0;
+                float lang_adj = 0.0f;
+                if (c_fr && !c_en) {
+                    lang_adj = (fr_affinity_ < -0.40f) ? (1.65f * fr_affinity_) : (1.05f * fr_affinity_);
+                } else if (c_en && !c_fr) {
+                    lang_adj = (fr_affinity_ > 0.40f) ? (-1.65f * fr_affinity_) : (-1.05f * fr_affinity_);
+                } else if (c_fr && c_en) {
+                    lang_adj = 0.25f * std::fabs(fr_affinity_);
+                }
+                const float len_bonus = (static_cast<int32_t>(c.folded.size()) == wlen) ? 0.65f : 0.0f;
+                const float exact_bonus = c.is_exact_raw ? 0.60f : 0.0f;
+                c.total_score = 1.15f * c.spatial_logp + 1.00f * c.lm_logp + 0.24f * c.unigram_logp +
+                                lang_adj + len_bonus + exact_bonus;
+            }
+            std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
+                return a.total_score > b.total_score;
+            });
+        }
+    }
 
     for (const auto& c : cands) {
         std::string w = shape.matchCasing(c.word);
@@ -539,6 +587,16 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             const auto& cand = grp.candidates[cidx];
             if (cand.is_exact_raw || cand.word.empty()) return false;
             if (wlen >= 2 && cand.folded.size() < 2) return false;
+            if (cand.edit_distance > 0 && (cand.flags & kLangPersonal) != 0 && cand.folded.size() >= 3) {
+                bool any_v = false;
+                for (char ch : cand.folded) {
+                    if (ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y') {
+                        any_v = true;
+                        break;
+                    }
+                }
+                if (!any_v) return false;
+            }
             if (cand.word.back() == '\'') return false;
             if (cand.word.size() >= 3 && cand.word.compare(cand.word.size() - 3, 3, "\xE2\x80\x99") == 0) return false;
             const std::string full = grp.prefix + grp.cased_words[cidx];
@@ -588,7 +646,7 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                     return true;
                 }
                 if (cfg_.allow_multi_slip_rescue && cand.edit_distance >= 3 && cand.edit_distance <= 4 &&
-                    wlen >= 7 && cand.spatial_logp >= -2.65f * static_cast<float>(cand.edit_distance) - 2.5f &&
+                    wlen >= 5 && cand.spatial_logp >= -2.35f * static_cast<float>(cand.edit_distance) - 1.5f &&
                     (cand.unigram_logp > -14.8f || (cand.flags & kLangPersonal) != 0)) {
                     return true;
                 }
@@ -618,11 +676,12 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             }
         }
 
-        // Noisy-channel posterior rescue when C3's heavy ed=2 penalty ranks a wrong-language or
-        // letter-deleting ed=1 candidate (e.g. English "get" after "Ceci est un ") above a
-        // same-length neighbor-slip candidate that lean-infer overwhelmingly prefers ("test", +7.6 nats).
+        // Unified Noisy-Channel Posterior (2D physical keyboard distance + lean-infer sentence logprob)
+        // rescues multi-slip or contextual candidates (e.g. "connebt" -> "comment" instead of "donnent",
+        // "gezt" -> "test" instead of "get", "je pense sue" -> "que" instead of "sur") whenever
+        // lean-infer strongly prefers the candidate in the preceding sentence context.
         bool nc_posterior_override = false;
-        if (!raw_exact && best_alt_rc && grp.ranker_ctx.lm_scored && found_raw) {
+        if (best_alt_rc && grp.ranker_ctx.lm_scored && found_raw) {
             auto ncPosterior = [&](const Candidate& c) -> float {
                 const bool c_fr = (c.flags & kLangFr) != 0;
                 const bool c_en = (c.flags & kLangEn) != 0;
@@ -647,17 +706,17 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                 if (c.is_exact_raw || rc.cand_index == best_alt_rc->cand_index || !isCandidateEligible(rc.cand_index)) {
                     continue;
                 }
-                if (c.lm_logp < c3_cand.lm_logp + 3.0f) continue;
-                if (c.lm_logp - raw_lm_logp < 5.0f) continue;
+                if (c.lm_logp < c3_cand.lm_logp + 1.8f) continue;
+                if (!raw_exact && (c.lm_logp - raw_lm_logp < 3.5f)) continue;
                 const float sc = ncPosterior(c);
-                if (sc >= c3_nc + 2.2f && sc > nc_best_score) {
+                if (sc >= c3_nc + 1.5f && sc > nc_best_score) {
                     nc_best_score = sc;
                     nc_best_rc = &rc;
                 }
             }
             if (nc_best_rc) {
                 best_alt_rc = nc_best_rc;
-                nc_posterior_override = true;
+                if (!raw_exact) nc_posterior_override = true;
             }
         }
 

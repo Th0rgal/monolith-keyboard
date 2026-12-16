@@ -500,6 +500,20 @@ int main(int argc, char** argv) {
             auto d_gezt = eng.decideOnCommit(0, "gezt", {}, "Ceci est un ");
             check(d_gezt.was_autocorrected && d_gezt.commit_text == "test",
                   "FR 2-neighbor posterior override over EN deletion: gezt -> " + d_gezt.commit_text);
+
+            auto live_connebt = eng.suggestWhileTyping(0, "connebt", {}, "Ceci est un test alors ");
+            auto d_connebt = eng.decideOnCommit(0, "connebt", {}, "Ceci est un test alors ");
+            check(!live_connebt.empty() && live_connebt.front() == "comment" &&
+                      d_connebt.was_autocorrected && d_connebt.commit_text == "comment",
+                  "3-neighbor physical distance + LLM context ('alors connebt' -> 'comment', not 'donnent'): live=" +
+                      (live_connebt.empty() ? std::string("") : live_connebt.front()) +
+                      " commit=" + d_connebt.commit_text);
+
+            auto live_connent = eng.suggestWhileTyping(0, "connent", {}, "Ceci est un test alors ");
+            auto d_connent = eng.decideOnCommit(0, "connent", {}, "Ceci est un test alors ");
+            check(!live_connent.empty() && live_connent.front() == "comment" &&
+                      d_connent.was_autocorrected && d_connent.commit_text == "comment",
+                  "2-neighbor LLM context ('alors connent' -> 'comment', not 'donnent'): " + d_connent.commit_text);
         }
         eng.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
     }
