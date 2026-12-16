@@ -618,6 +618,49 @@ CommitDecision AutocorrectEngine::decideOnCommit(
             }
         }
 
+        // Noisy-channel posterior rescue when C3's heavy ed=2 penalty ranks a wrong-language or
+        // letter-deleting ed=1 candidate (e.g. English "get" after "Ceci est un ") above a
+        // same-length neighbor-slip candidate that lean-infer overwhelmingly prefers ("test", +7.6 nats).
+        bool nc_posterior_override = false;
+        if (!raw_exact && best_alt_rc && grp.ranker_ctx.lm_scored && found_raw) {
+            auto ncPosterior = [&](const Candidate& c) -> float {
+                const bool c_fr = (c.flags & kLangFr) != 0;
+                const bool c_en = (c.flags & kLangEn) != 0;
+                float lang_adj = 0.0f;
+                if (c_fr && !c_en) {
+                    lang_adj = (fr_aff < -0.40f) ? (1.85f * fr_aff) : (1.15f * fr_aff);
+                } else if (c_en && !c_fr) {
+                    lang_adj = (fr_aff > 0.40f) ? (-1.85f * fr_aff) : (-1.15f * fr_aff);
+                } else if (c_fr && c_en) {
+                    lang_adj = 0.30f * std::fabs(fr_aff);
+                }
+                const float len_bonus = (static_cast<int32_t>(c.folded.size()) == wlen) ? 0.80f : 0.0f;
+                return 1.25f * c.spatial_logp + 1.00f * c.lm_logp + 0.22f * c.unigram_logp + lang_adj + len_bonus;
+            };
+
+            const Candidate& c3_cand = grp.candidates[best_alt_rc->cand_index];
+            const float c3_nc = ncPosterior(c3_cand);
+            const RankedCandidate* nc_best_rc = nullptr;
+            float nc_best_score = c3_nc;
+            for (const auto& rc : ranked) {
+                const auto& c = grp.candidates[rc.cand_index];
+                if (c.is_exact_raw || rc.cand_index == best_alt_rc->cand_index || !isCandidateEligible(rc.cand_index)) {
+                    continue;
+                }
+                if (c.lm_logp < c3_cand.lm_logp + 3.0f) continue;
+                if (c.lm_logp - raw_lm_logp < 5.0f) continue;
+                const float sc = ncPosterior(c);
+                if (sc >= c3_nc + 2.2f && sc > nc_best_score) {
+                    nc_best_score = sc;
+                    nc_best_rc = &rc;
+                }
+            }
+            if (nc_best_rc) {
+                best_alt_rc = nc_best_rc;
+                nc_posterior_override = true;
+            }
+        }
+
         if ((stem_lower == "ca" && fr_aff >= -0.15f && !(rflags & kLangPersonal)) ||
             (stem_lower == "dont" && fr_aff < -0.15f)) {
             const std::string wanted = (stem_lower == "ca") ? "ça" : "don't";
@@ -902,6 +945,8 @@ CommitDecision AutocorrectEngine::decideOnCommit(
                                (best.unigram_logp > (wlen == 4 ? std::max(-12.5f, cfg_.min_ed2_unigram + 2.0f) : cfg_.min_ed2_unigram) ||
                                 (best.flags & kLangPersonal) != 0) &&
                                margin >= tau.tau_oov_ed2 + cfg_.ranker_oov_ed2_offset) {
+                        accept_change = true;
+                    } else if (nc_posterior_override && !grp.ranker_ctx.mid_sentence_capitalized) {
                         accept_change = true;
                     }
                     // High-confidence LM rescue for long lowercase multi-slip OOV typos

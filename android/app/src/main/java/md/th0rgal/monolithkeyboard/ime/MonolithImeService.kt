@@ -1180,7 +1180,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             keepRaw()
             return
         }
-        val contextBefore = window.before.dropLast(raw.length)
+        val contextBefore = contextTail(window.before.dropLast(raw.length))
         val dec = engine.decideOnCommit(currentDisplayId, raw, touches, contextBefore)
 
         if (dec.wasAutocorrected && dec.commitText != raw) {
@@ -1564,7 +1564,7 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
             clearSuggestions()
             return
         }
-        val ctx = window.before.dropLast(raw.length)
+        val ctx = contextTail(window.before.dropLast(raw.length))
         val suggs = engine.suggestWhileTyping(currentDisplayId, raw, composingTouches, ctx)
         // iOS-style bar: [ "raw" | best_candidate | alt_candidate ]
         val bar = ArrayList<String>(3)

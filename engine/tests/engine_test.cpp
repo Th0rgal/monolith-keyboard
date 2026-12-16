@@ -492,6 +492,14 @@ int main(int argc, char** argv) {
             auto d_ver = eng.decideOnCommit(0, "verison", {}, "running the last ");
             check(d_ver.was_autocorrected && d_ver.commit_text == "version",
                   "Transposition fix: verison -> " + d_ver.commit_text);
+
+            auto d_ub = eng.decideOnCommit(0, "ub", {}, "Ceci est ");
+            check(d_ub.was_autocorrected && d_ub.commit_text == "un",
+                  "FR 2-letter neighbor slip: ub -> " + d_ub.commit_text);
+
+            auto d_gezt = eng.decideOnCommit(0, "gezt", {}, "Ceci est un ");
+            check(d_gezt.was_autocorrected && d_gezt.commit_text == "test",
+                  "FR 2-neighbor posterior override over EN deletion: gezt -> " + d_gezt.commit_text);
         }
         eng.setSubtletyPreset(SubtletyPreset::BALANCED_IOS);
     }

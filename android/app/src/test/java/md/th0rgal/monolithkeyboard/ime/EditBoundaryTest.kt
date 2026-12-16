@@ -225,4 +225,34 @@ class EditBoundaryTest {
         assertTrue(buffer.replace(target, ". "))
         assertEquals("mot. ", buffer.text)
     }
+
+    @Test fun relativeWindowSupportsComposeAndWebViewOffsetMinusOne() {
+        // Simulate Jetpack Compose / WebView SurroundingText(offset = -1) typing "Ceci est ub gezt"
+        val w1 = requireNotNull(CursorWindow.readRelative("Ceci est ub", 11, 11))
+        assertTrue(w1.relativeMode)
+        assertTrue(w1.standalone("ub"))
+        val t1 = requireNotNull(w1.target("ub"))
+        assertTrue(t1.acceptsSelection(11, 11))
+        val afterUn = requireNotNull(CursorWindow.readRelative("Ceci est un ", 12, 12))
+        assertTrue(t1.replacedBy("un ").matches(afterUn))
+
+        val w2 = requireNotNull(CursorWindow.readBeforeAfter("Ceci est un gezt", ""))
+        assertTrue(w2.standalone("gezt"))
+        val t2 = requireNotNull(w2.target("gezt"))
+        val afterTest = requireNotNull(CursorWindow.readBeforeAfter("Ceci est un test ", ""))
+        assertTrue(t2.replacedBy("test ").matches(afterTest))
+        assertFalse(t2.replacedBy("test ").matches(CursorWindow.readBeforeAfter("Ceci est un get ", "")))
+
+        // Long (> RELATIVE_BEFORE_LIMIT) truncated window still matches context-addressed suffix safely
+        val longPrefix = "a".repeat(RELATIVE_BEFORE_LIMIT - 4) + "gezt"
+        val wLong = requireNotNull(CursorWindow.readBeforeAfter(longPrefix, " fin", RELATIVE_BEFORE_LIMIT))
+        assertTrue(wLong.truncatedBefore)
+        val tLong = requireNotNull(wLong.target("gezt"))
+        assertTrue(tLong.acceptsSelection(9500, 9500))
+        val afterLong = requireNotNull(
+            CursorWindow.readBeforeAfter(("a".repeat(RELATIVE_BEFORE_LIMIT - 4) + "test ").takeLast(RELATIVE_BEFORE_LIMIT), " fin", RELATIVE_BEFORE_LIMIT)
+        )
+        assertTrue(tLong.replacedBy("test ").matches(afterLong))
+        assertEquals("🙂 ok", contextTail("x".repeat(300) + "🙂 ok", 5))
+    }
 }
