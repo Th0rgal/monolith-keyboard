@@ -153,20 +153,14 @@ std::pair<int, float> scoreSpatialAlignment(
                     float sub_pen = 0.0f;
                     if (!eq) {
                         if (has_touches) {
-                            const auto& gt = spatial.keyStats(cand[j - 1]);
-                            const auto& gr = spatial.keyStats(typed[i - 1]);
-                            const float dtx = (touches[i - 1].x - (gt.cx + gt.mx)) * 10.0f;
-                            const float dty = (touches[i - 1].y - (gt.cy + gt.my)) * 3.0f;
-                            const float drx = (touches[i - 1].x - (gr.cx + gr.mx)) * 10.0f;
-                            const float dry = (touches[i - 1].y - (gr.cy + gr.my)) * 3.0f;
-                            const float d2_target = dtx * dtx + dty * dty;
-                            const float d2_typed = drx * drx + dry * dry;
-                            const float d_key = spatial.keyDistance(typed[i - 1], cand[j - 1]);
-                            const float max_cap = 0.55f + 1.45f * d_key * d_key;
-                            sub_pen = std::clamp(
-                                0.35f + 1.35f * std::max(0.0f, d2_target - d2_typed),
-                                0.35f,
-                                max_cap);
+                            const float lp_target = spatial.logProbTouchGivenKey(touches[i - 1], cand[j - 1]);
+                            const float lp_typed = spatial.logProbTouchGivenKey(touches[i - 1], typed[i - 1]);
+                            sub_pen = std::max(0.35f, (lp_typed - lp_target) * 0.62f + 0.45f);
+                            if (spatial.isNeighbor(typed[i - 1], cand[j - 1])) {
+                                const float d_key = spatial.keyDistance(typed[i - 1], cand[j - 1]);
+                                const float max_cap = 0.95f + 0.85f * d_key * d_key;
+                                sub_pen = std::min(sub_pen, max_cap);
+                            }
                         } else {
                             sub_pen = -spatial.keyProximityLogProb(typed[i - 1], cand[j - 1]);
                         }
@@ -501,36 +495,48 @@ std::vector<Candidate> Lexicon::generateCandidates(
     }
 
     // 2b. Fast L1-cached continuous 2D keyboard-distance scan over same-length words (L == n, n >= 5).
-    // Runs unconditionally (even when an ed <= 2 word like "donnent" exists!) so words with 3-4 tiny
-    // 1.0-key horizontal neighbor slips (e.g. "connebt" -> "comment": n->m, n->m, b->n; or
-    // "chridtnss" -> "christmas") enter the candidate pool by physical keyboard distance (< 20 us).
+    // Collects into a separate secondary pool (capped to at most 2 slots after primary ed <= 2
+    // candidates!) so ed = 3..4 multi-slips ("connebt" -> "comment", "chridtnss" -> "christmas")
+    // always reach lean-infer without ever crowding ed <= 2 targets out of the top-12 batch.
+    std::vector<Candidate> multi_slip_results;
+    auto pushMultiSlipGroup = [&](uint32_t leader_idx, int ed, float sp_lp) {
+        const std::string& fkey = entries_[leader_idx].folded;
+        auto it = folded_index_.find(fkey);
+        if (it == folded_index_.end()) return;
+        for (uint32_t k = it->second.first; k < it->second.second; ++k) {
+            const auto& e = entries_[k];
+            Candidate c;
+            c.word = e.word;
+            c.folded = e.folded;
+            c.flags = e.flags;
+            c.edit_distance = ed;
+            c.spatial_logp = sp_lp;
+            c.unigram_logp = e.log_freq;
+            c.is_exact_folded = false;
+            c.is_exact_raw = (toLowerUtf8(e.word) == raw_lower);
+            c.total_score = 1.35f * sp_lp + 0.58f * e.log_freq + langBonus(e.flags);
+            multi_slip_results.push_back(std::move(c));
+        }
+    };
+
     if (n >= 5 && n < static_cast<int>(by_folded_len_.size())) {
         const bool has_t = (static_cast<int>(touches.size()) == n);
         float tap_pen[32][26];
         for (int i = 0; i < n; ++i) {
             const char tc = folded[static_cast<size_t>(i)];
-            const auto& gr = spatial.keyStats(tc);
-            float d2_typed = 0.0f;
-            if (has_t) {
-                const float drx = (touches[static_cast<size_t>(i)].x - (gr.cx + gr.mx)) * 10.0f;
-                const float dry = (touches[static_cast<size_t>(i)].y - (gr.cy + gr.my)) * 3.0f;
-                d2_typed = drx * drx + dry * dry;
-            }
+            const float lp_typed = has_t ? spatial.logProbTouchGivenKey(touches[static_cast<size_t>(i)], tc) : 0.0f;
             for (int c = 0; c < 26; ++c) {
                 const char kc = static_cast<char>('a' + c);
                 if (kc == tc) {
                     tap_pen[i][c] = 0.0f;
                 } else if (has_t) {
-                    const auto& gt = spatial.keyStats(kc);
-                    const float dtx = (touches[static_cast<size_t>(i)].x - (gt.cx + gt.mx)) * 10.0f;
-                    const float dty = (touches[static_cast<size_t>(i)].y - (gt.cy + gt.my)) * 3.0f;
-                    const float d2_target = dtx * dtx + dty * dty;
-                    const float d_key = spatial.keyDistance(tc, kc);
-                    const float max_cap = 0.55f + 1.45f * d_key * d_key;
-                    tap_pen[i][c] = std::clamp(
-                        0.35f + 1.35f * std::max(0.0f, d2_target - d2_typed),
-                        0.35f,
-                        max_cap);
+                    const float lp_target = spatial.logProbTouchGivenKey(touches[static_cast<size_t>(i)], kc);
+                    float pen = std::max(0.35f, (lp_typed - lp_target) * 0.62f + 0.45f);
+                    if (spatial.isNeighbor(tc, kc)) {
+                        const float d_key = spatial.keyDistance(tc, kc);
+                        pen = std::min(pen, 0.95f + 0.85f * d_key * d_key);
+                    }
+                    tap_pen[i][c] = pen;
                 } else {
                     tap_pen[i][c] = -spatial.keyProximityLogProb(tc, kc);
                 }
@@ -538,7 +544,7 @@ std::vector<Candidate> Lexicon::generateCandidates(
         }
 
         const int max_slips = std::min(4, (n + 1) / 2);
-        const float max_cost = 2.20f * static_cast<float>(max_slips) + 0.35f;
+        const float max_cost = 2.15f * static_cast<float>(max_slips) + 0.25f;
         for (uint32_t leader_idx : by_folded_len_[static_cast<size_t>(n)]) {
             const auto& e = entries_[leader_idx];
             if (e.folded == folded) continue;
@@ -563,9 +569,8 @@ std::vector<Candidate> Lexicon::generateCandidates(
                     if (cost > max_cost) break;
                 }
             }
-            // Only add ed >= 3 here (ed <= 2 were already added in pass 2)
             if (slips > max_ed && slips <= max_slips && cost <= max_cost) {
-                pushGroup(leader_idx, slips, -cost);
+                pushMultiSlipGroup(leader_idx, slips, -cost);
             }
         }
     }
@@ -619,18 +624,40 @@ std::vector<Candidate> Lexicon::generateCandidates(
         }
     }
 
-    // Sort and keep top candidates (deduplicating by word)
+    // Sort and keep top candidates (deduplicating by word), reserving up to 2 tail slots for
+    // top continuous-distance multi-slip (ed=3..4) candidates so ed <= 2 recall never drops.
     std::sort(results.begin(), results.end(), [](const Candidate& a, const Candidate& b) {
         return a.total_score > b.total_score;
     });
+    if (!multi_slip_results.empty()) {
+        std::sort(multi_slip_results.begin(), multi_slip_results.end(), [](const Candidate& a, const Candidate& b) {
+            return a.total_score > b.total_score;
+        });
+    }
+
+    const int reserve_multi = (!multi_slip_results.empty() && max_candidates >= 6) ? 2 : 0;
+    const int primary_cap = max_candidates - reserve_multi;
 
     std::vector<Candidate> dedup;
     dedup.reserve(static_cast<size_t>(max_candidates));
     std::unordered_set<std::string> seen;
-    for (auto& c : results) {
-        if (seen.insert(c.word).second) {
-            dedup.push_back(std::move(c));
-            if (static_cast<int>(dedup.size()) >= max_candidates) break;
+    size_t next_primary = 0;
+    for (; next_primary < results.size(); ++next_primary) {
+        if (static_cast<int>(dedup.size()) >= primary_cap) break;
+        if (seen.insert(results[next_primary].word).second) {
+            dedup.push_back(std::move(results[next_primary]));
+        }
+    }
+    for (auto& mc : multi_slip_results) {
+        if (static_cast<int>(dedup.size()) >= max_candidates) break;
+        if (seen.insert(mc.word).second) {
+            dedup.push_back(std::move(mc));
+        }
+    }
+    for (; next_primary < results.size(); ++next_primary) {
+        if (static_cast<int>(dedup.size()) >= max_candidates) break;
+        if (seen.insert(results[next_primary].word).second) {
+            dedup.push_back(std::move(results[next_primary]));
         }
     }
     if (!dedup.empty() && std::none_of(dedup.begin(), dedup.end(), [](const Candidate& candidate) {
