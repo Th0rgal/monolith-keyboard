@@ -423,12 +423,22 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
                 TextViewStyle.Builder()
                     .setTextColor(titleFg)
                     .setTextSize(13f)
+                    .apply {
+                        if (MonolithFonts.hasUnreadableSystemFont()) {
+                            setTypeface(MonolithFonts.SAFE_SYSTEM_FALLBACK_FAMILY, android.graphics.Typeface.NORMAL)
+                        }
+                    }
                     .build()
             )
             .setSubtitleStyle(
                 TextViewStyle.Builder()
                     .setTextColor(subFg)
                     .setTextSize(11f)
+                    .apply {
+                        if (MonolithFonts.hasUnreadableSystemFont()) {
+                            setTypeface(MonolithFonts.SAFE_SYSTEM_FALLBACK_FAMILY, android.graphics.Typeface.NORMAL)
+                        }
+                    }
                     .build()
             )
             .setStartIconStyle(

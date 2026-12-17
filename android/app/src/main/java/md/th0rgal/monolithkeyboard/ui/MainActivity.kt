@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import md.th0rgal.monolithkeyboard.R
 import md.th0rgal.monolithkeyboard.engine.NativeEngine
 import md.th0rgal.monolithkeyboard.ime.HapticFeedback
+import md.th0rgal.monolithkeyboard.ime.MonolithFonts
 import md.th0rgal.monolithkeyboard.ime.MonolithImeService
 import md.th0rgal.monolithkeyboard.telemetry.LocalPersonalizationScheduler
 import md.th0rgal.monolithkeyboard.telemetry.TypingTelemetryDb
@@ -136,14 +137,10 @@ class MainActivity : AppCompatActivity() {
         val pillSelectedBg = if (isDark) 0x24EAE5DC else 0x14171614
         val pillSelectedBorder = if (isDark) 0x2EEAE5DC else 0x1A171614
 
-        val fontSerif = ResourcesCompat.getFont(this, R.font.michelangelus_regular)
-            ?: Typeface.SERIF
-        val fontSans = ResourcesCompat.getFont(this, R.font.ibm_plex_sans_regular)
-            ?: Typeface.SANS_SERIF
-        val fontSansMed = ResourcesCompat.getFont(this, R.font.ibm_plex_sans_medium)
-            ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val fontMono = ResourcesCompat.getFont(this, R.font.lilex_regular)
-            ?: Typeface.MONOSPACE
+        val fontSerif = MonolithFonts.serifRegular(this)
+        val fontSans = MonolithFonts.sansRegular(this)
+        val fontSansMed = MonolithFonts.sansMedium(this)
+        val fontMono = MonolithFonts.monoRegular(this)
 
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
@@ -381,6 +378,8 @@ class MainActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 row.addView(Switch(this@MainActivity).apply {
+                    typeface = fontSans
+                    setSwitchTypeface(fontSansMed)
                     isChecked = prefs.getBoolean(key, defaultVal)
                     setOnCheckedChangeListener { _, checked ->
                         prefs.edit().putBoolean(key, checked).apply()
@@ -502,6 +501,8 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             telemetrySwitch = Switch(this@MainActivity).apply {
+                typeface = fontSans
+                setSwitchTypeface(fontSansMed)
                 isChecked = prefs.getBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, false)
                 setOnCheckedChangeListener { _, checked ->
                     prefs.edit().putBoolean(MonolithImeService.KEY_TELEMETRY_ENABLED, checked).apply()
@@ -565,6 +566,8 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             personalizeSwitch = Switch(this@MainActivity).apply {
+                typeface = fontSans
+                setSwitchTypeface(fontSansMed)
                 isChecked = prefs.getBoolean(LocalPersonalizationScheduler.KEY_PERSONALIZATION_OPT_IN, false)
                 setOnCheckedChangeListener { _, checked ->
                     val ed = prefs.edit()
