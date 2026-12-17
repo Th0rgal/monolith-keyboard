@@ -50,7 +50,7 @@ class KeyPreviewOverlay(private val context: Context) {
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            typeface = MonolithFonts.sansRegular(context)
         }
         private val rect = RectF()
         private val shadowRect = RectF()
