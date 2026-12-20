@@ -137,6 +137,24 @@ object LocalPersonalizationScheduler {
         js.schedule(job)
     }
 
+    internal fun formatStatusLine(ts: String, res: OfflinePersonalizationResult): String = when (res.status) {
+        "promoted" -> {
+            val headLabel = if (res.personalHeadEnabled) "head=on" else "head=kept"
+            "$ts · Promoted (vocab=${res.learnedVocabWords}, cal=${res.calibratedTouchesD0}/${res.calibratedTouchesD1}, " +
+                "$headLabel, FC ${res.baseHoldoutFalseChanges}→${res.candHoldoutFalseChanges}, " +
+                "rec ${res.baseHoldoutRecoveries}→${res.candHoldoutRecoveries})"
+        }
+        "rejected_by_holdout" ->
+            "$ts · Holdout kept baseline (FC ${res.baseHoldoutFalseChanges}→${res.candHoldoutFalseChanges}, " +
+                "rec ${res.baseHoldoutRecoveries}→${res.candHoldoutRecoveries})"
+        "insufficient_evidence" ->
+            "$ts · Insufficient history (${res.trainEvents + res.holdoutEvents} events)"
+        "aborted" ->
+            "$ts · Aborted (${res.abortReason})"
+        else ->
+            "$ts · ${res.summary}"
+    }
+
     suspend fun runOfflineNow(
         context: Context,
         requireScreenIdle: Boolean
@@ -192,20 +210,7 @@ object LocalPersonalizationScheduler {
                 maxWallMs = MAX_WALL_BUDGET_MS
             )
             val ts = SimpleDateFormat("MMM d HH:mm", Locale.US).format(Date())
-            val statusLine = when (res.status) {
-                "promoted" ->
-                    "$ts · Promoted (vocab=${res.learnedVocabWords}, cal=${res.calibratedTouchesD0}/${res.calibratedTouchesD1}, " +
-                        "holdout FC ${res.baseHoldoutFalseChanges}→${res.candHoldoutFalseChanges}, " +
-                        "rec ${res.baseHoldoutRecoveries}→${res.candHoldoutRecoveries})"
-                "rejected_by_holdout" ->
-                    "$ts · Rejected by local holdout (frozen baseline kept)"
-                "insufficient_evidence" ->
-                    "$ts · Insufficient history (${res.trainEvents + res.holdoutEvents} events)"
-                "aborted" ->
-                    "$ts · Aborted (${res.abortReason})"
-                else ->
-                    "$ts · ${res.summary}"
-            }
+            val statusLine = formatStatusLine(ts, res)
             val ed = prefs.edit().putString(KEY_LAST_PERSONALIZATION_STATUS, statusLine)
             if (res.status == "promoted") {
                 ed.putLong(KEY_ARTIFACTS_REVISION, System.currentTimeMillis())
