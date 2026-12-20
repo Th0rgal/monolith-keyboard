@@ -226,6 +226,27 @@ int main(int argc, char** argv) {
               "Holdout promotion gate rejects regression (" + rej.summary + ")");
         check(readText(tmp_root / LocalPersonalizer::kLearnedVocabFile) == before_tsv,
               "Rejected candidate leaves active personalized files untouched");
+        const std::string rej_receipt = readText(tmp_root / LocalPersonalizer::kReceiptFile);
+        check(rej_receipt.find("\"status\": \"rejected_by_holdout\"") != std::string::npos &&
+                  rej_receipt.find("keybaord") == std::string::npos,
+              "Rejected holdout run still writes privacy-safe aggregate receipt");
+    }
+
+    // 5b. Decoupled vocab/spatial promotion: new personal word in train_ev not present in holdout
+    //     ties holdout (0 regressions) and must still promote learned_personal_lexicon.tsv cleanly
+    {
+        std::vector<PersonalCorrectionEvent> tie_history = history;
+        for (int i = 0; i < 4; ++i) {
+            tie_history.push_back({t + 2000 + i * 1000, 0, "projet ", "monolithux", "monolithux", "monolithux", "kept_raw", false, {}});
+        }
+        auto decoupled = LocalPersonalizer::run(cfg, touches, tie_history);
+        check(decoupled.status == PersonalizeStatus::Promoted &&
+                  decoupled.cand_holdout_false_changes <= decoupled.base_holdout_false_changes &&
+                  decoupled.cand_holdout_recoveries >= decoupled.base_holdout_recoveries,
+              "Decoupled vocab/spatial update promotes on non-regressing holdout tie (" + decoupled.summary + ")");
+        const std::string updated_tsv = readText(tmp_root / LocalPersonalizer::kLearnedVocabFile);
+        check(updated_tsv.find("monolithux") != std::string::npos,
+              "Decoupled promotion persists newly learned personal word 'monolithux'");
     }
 
     // 6. Simulate interrupted mid-commit crash (power loss / SIGKILL) and verify startup recovery

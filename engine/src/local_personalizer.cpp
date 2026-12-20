@@ -626,6 +626,8 @@ PersonalizeReport LocalPersonalizer::run(
         std::vector<float> base_logits;
         std::vector<std::array<float, CandidateRanker::kH2Dim>> h2s;
     };
+    const std::string base_ranker_json = baseline_engine.exportRankerWeights();
+    bool candidate_head_trained = false;
     candidate_engine.ranker().clearPersonalHead();
 
     const size_t head_cap = cfg.max_head_train_events > 0
@@ -741,6 +743,7 @@ PersonalizeReport LocalPersonalizer::run(
                 pw[static_cast<size_t>(d)] = static_cast<float>(theta[static_cast<size_t>(d)]);
             }
             candidate_engine.ranker().setPersonalHead(pw, 0.0f, true);
+            candidate_head_trained = true;
             rep.personal_head_enabled = true;
         }
     }
@@ -748,6 +751,12 @@ PersonalizeReport LocalPersonalizer::run(
     if (checkAbort()) return rep;
 
     // 4. Evaluate Frozen/Last-Good Baseline vs Candidate on Chronological Later Local Holdout
+    //    Two-tier gate:
+    //      - Tier 1 (full candidate with 17-param personal head): promoted only on strict holdout
+    //        improvement with zero false-change or recovery regressions.
+    //      - Tier 2 (decoupled vocab + per-display 2D spatial calibration, keeping baseline ranker):
+    //        if the personal head ties or regresses, drop it and still promote safe vocab/spatial
+    //        updates when holdout has zero regressions and no log-likelihood degradation.
     const size_t holdout_cap = cfg.max_holdout_eval_events > 0
         ? static_cast<size_t>(cfg.max_holdout_eval_events)
         : holdout_ev.size();
@@ -758,37 +767,113 @@ PersonalizeReport LocalPersonalizer::run(
         holdout_ev.end());
     rep.holdout_events = eval_holdout.size();
 
+    const fs::path dir(cfg.state_dir);
+    auto writeReceipt = [&](const char* status_str) {
+        std::ostringstream receipt;
+        receipt << std::fixed << std::setprecision(4)
+                << "{\n"
+                << "  \"schema\": \"monolith-c5-personalization-receipt-v1\",\n"
+                << "  \"status\": \"" << status_str << "\",\n"
+                << "  \"timestamp_ms\": " << ref_now_ms << ",\n"
+                << "  \"train_events\": " << rep.train_events << ",\n"
+                << "  \"holdout_events\": " << rep.holdout_events << ",\n"
+                << "  \"holdout_keep_events\": " << rep.holdout_keep_events << ",\n"
+                << "  \"holdout_correct_events\": " << rep.holdout_correct_events << ",\n"
+                << "  \"calibrated_touches_d0\": " << rep.calibrated_touches_d0 << ",\n"
+                << "  \"calibrated_touches_d1\": " << rep.calibrated_touches_d1 << ",\n"
+                << "  \"learned_vocab_words\": " << rep.learned_vocab_words << ",\n"
+                << "  \"personal_head_enabled\": " << (rep.personal_head_enabled ? "true" : "false") << ",\n"
+                << "  \"base_holdout_false_changes\": " << rep.base_holdout_false_changes << ",\n"
+                << "  \"cand_holdout_false_changes\": " << rep.cand_holdout_false_changes << ",\n"
+                << "  \"base_holdout_recoveries\": " << rep.base_holdout_recoveries << ",\n"
+                << "  \"cand_holdout_recoveries\": " << rep.cand_holdout_recoveries << ",\n"
+                << "  \"base_holdout_loglik\": " << rep.base_holdout_loglik << ",\n"
+                << "  \"cand_holdout_loglik\": " << rep.cand_holdout_loglik << ",\n"
+                << "  \"elapsed_ms\": " << rep.elapsed_ms << "\n"
+                << "}\n";
+        std::error_code rec_ec;
+        const fs::path rec_tmp = dir / (std::string(kReceiptFile) + ".tmp");
+        if (writeAndFsyncFile(rec_tmp, receipt.str())) {
+            fs::rename(rec_tmp, dir / kReceiptFile, rec_ec);
+        }
+        fsyncDirectory(dir);
+    };
+
     const HoldoutMetrics base_m = evaluateEvents(baseline_engine, eval_holdout);
     if (checkAbort()) return rep;
-    const HoldoutMetrics cand_m = evaluateEvents(candidate_engine, eval_holdout);
-    if (checkAbort()) return rep;
+
+    auto meanLogLik = [](const HoldoutMetrics& m) -> double {
+        return m.scored_groups > 0 ? (m.sum_loglik / static_cast<double>(m.scored_groups)) : 0.0;
+    };
+    const double base_ll = meanLogLik(base_m);
+
+    bool promote = false;
+    bool promote_ranker_head = false;
+    HoldoutMetrics chosen_m;
+    double chosen_ll = base_ll;
+
+    if (candidate_head_trained) {
+        const HoldoutMetrics head_m = evaluateEvents(candidate_engine, eval_holdout);
+        if (checkAbort()) return rep;
+        const double head_ll = meanLogLik(head_m);
+        const bool no_fc_reg = (head_m.false_changes <= base_m.false_changes);
+        const bool no_rec_reg = (head_m.recoveries >= base_m.recoveries);
+        const bool strict_imp =
+            (head_m.false_changes < base_m.false_changes) ||
+            (head_m.recoveries > base_m.recoveries) ||
+            (head_ll > base_ll + 0.015);
+        chosen_m = head_m;
+        chosen_ll = head_ll;
+        if (no_fc_reg && no_rec_reg && strict_imp) {
+            promote = true;
+            promote_ranker_head = true;
+        } else {
+            // Drop candidate personal head and evaluate decoupled spatial + learned vocab only
+            candidate_engine.loadRankerWeights(base_ranker_json);
+            rep.personal_head_enabled = false;
+        }
+    }
+
+    if (!promote) {
+        const HoldoutMetrics decoupled_m = evaluateEvents(candidate_engine, eval_holdout);
+        if (checkAbort()) return rep;
+        const double decoupled_ll = meanLogLik(decoupled_m);
+        const bool no_fc_reg = (decoupled_m.false_changes <= base_m.false_changes);
+        const bool no_rec_reg = (decoupled_m.recoveries >= base_m.recoveries);
+        const bool strict_imp =
+            (decoupled_m.false_changes < base_m.false_changes) ||
+            (decoupled_m.recoveries > base_m.recoveries) ||
+            (decoupled_ll > base_ll + 0.015);
+
+        const std::string existing_vocab = readFileText(dir / kLearnedVocabFile);
+        const bool vocab_changed = !promoted_words.empty() && (vocab_tsv.str() != existing_vocab);
+        const bool safe_decoupled_update = vocab_changed && (decoupled_ll >= base_ll - 1e-4);
+
+        chosen_m = decoupled_m;
+        chosen_ll = decoupled_ll;
+        if (no_fc_reg && no_rec_reg && (strict_imp || safe_decoupled_update)) {
+            promote = true;
+            promote_ranker_head = false;
+        }
+    }
 
     rep.holdout_keep_events = base_m.keep_total;
     rep.holdout_correct_events = base_m.correct_total;
     rep.base_holdout_false_changes = base_m.false_changes;
-    rep.cand_holdout_false_changes = cand_m.false_changes;
+    rep.cand_holdout_false_changes = chosen_m.false_changes;
     rep.base_holdout_recoveries = base_m.recoveries;
-    rep.cand_holdout_recoveries = cand_m.recoveries;
-    rep.base_holdout_loglik = base_m.scored_groups > 0
-        ? (base_m.sum_loglik / static_cast<double>(base_m.scored_groups))
-        : 0.0;
-    rep.cand_holdout_loglik = cand_m.scored_groups > 0
-        ? (cand_m.sum_loglik / static_cast<double>(cand_m.scored_groups))
-        : 0.0;
+    rep.cand_holdout_recoveries = chosen_m.recoveries;
+    rep.base_holdout_loglik = base_ll;
+    rep.cand_holdout_loglik = chosen_ll;
+    rep.personal_head_enabled = promote_ranker_head;
 
-    const bool no_false_change_regression = (cand_m.false_changes <= base_m.false_changes);
-    const bool no_recovery_regression = (cand_m.recoveries >= base_m.recoveries);
-    const bool strict_improvement =
-        (cand_m.false_changes < base_m.false_changes) ||
-        (cand_m.recoveries > base_m.recoveries) ||
-        (rep.cand_holdout_loglik > rep.base_holdout_loglik + 0.015);
-
-    if (!no_false_change_regression || !no_recovery_regression || !strict_improvement) {
+    if (!promote) {
         rep.status = PersonalizeStatus::RejectedByHoldout;
         rep.elapsed_ms = elapsedMs();
+        writeReceipt("rejected_by_holdout");
         std::ostringstream msg;
-        msg << "rejected_by_holdout: false_changes " << base_m.false_changes << "->" << cand_m.false_changes
-            << ", recoveries " << base_m.recoveries << "->" << cand_m.recoveries
+        msg << "rejected_by_holdout: false_changes " << base_m.false_changes << "->" << chosen_m.false_changes
+            << ", recoveries " << base_m.recoveries << "->" << chosen_m.recoveries
             << ", loglik " << std::fixed << std::setprecision(4)
             << rep.base_holdout_loglik << "->" << rep.cand_holdout_loglik;
         rep.summary = msg.str();
@@ -799,13 +884,16 @@ PersonalizeReport LocalPersonalizer::run(
     if (checkAbort()) return rep;
 
     // 5. Atomic multi-file staging (.tmp + fsync -> txn marker -> .last_good backup -> atomic rename -> unlink marker)
-    const fs::path dir(cfg.state_dir);
-    const std::array<std::pair<const char*, std::string>, 4> staged_payloads = {{
+    //    When promoting decoupled vocab/spatial only (`!promote_ranker_head`), preserve existing
+    //    c3_ranker_weights.json state (do not shadow compiled-in C3 defaults if absent).
+    std::vector<std::pair<const char*, std::string>> staged_payloads = {
         {kLearnedVocabFile, vocab_tsv.str()},
         {kSpatialD0File, candidate_engine.exportSpatialCalibration(0)},
         {kSpatialD1File, candidate_engine.exportSpatialCalibration(1)},
-        {kRankerWeightsFile, candidate_engine.exportRankerWeights()},
-    }};
+    };
+    if (promote_ranker_head || fs::is_regular_file(dir / kRankerWeightsFile)) {
+        staged_payloads.emplace_back(kRankerWeightsFile, candidate_engine.exportRankerWeights());
+    }
 
     std::error_code ec;
     for (const auto& item : staged_payloads) {
@@ -875,38 +963,12 @@ PersonalizeReport LocalPersonalizer::run(
     rep.elapsed_ms = elapsedMs();
 
     // Write privacy-safe aggregate receipt (strictly counts & holdout metrics — zero user words or contexts!)
-    std::ostringstream receipt;
-    receipt << std::fixed << std::setprecision(4)
-            << "{\n"
-            << "  \"schema\": \"monolith-c5-personalization-receipt-v1\",\n"
-            << "  \"status\": \"promoted\",\n"
-            << "  \"timestamp_ms\": " << ref_now_ms << ",\n"
-            << "  \"train_events\": " << rep.train_events << ",\n"
-            << "  \"holdout_events\": " << rep.holdout_events << ",\n"
-            << "  \"holdout_keep_events\": " << rep.holdout_keep_events << ",\n"
-            << "  \"holdout_correct_events\": " << rep.holdout_correct_events << ",\n"
-            << "  \"calibrated_touches_d0\": " << rep.calibrated_touches_d0 << ",\n"
-            << "  \"calibrated_touches_d1\": " << rep.calibrated_touches_d1 << ",\n"
-            << "  \"learned_vocab_words\": " << rep.learned_vocab_words << ",\n"
-            << "  \"personal_head_enabled\": " << (rep.personal_head_enabled ? "true" : "false") << ",\n"
-            << "  \"base_holdout_false_changes\": " << rep.base_holdout_false_changes << ",\n"
-            << "  \"cand_holdout_false_changes\": " << rep.cand_holdout_false_changes << ",\n"
-            << "  \"base_holdout_recoveries\": " << rep.base_holdout_recoveries << ",\n"
-            << "  \"cand_holdout_recoveries\": " << rep.cand_holdout_recoveries << ",\n"
-            << "  \"base_holdout_loglik\": " << rep.base_holdout_loglik << ",\n"
-            << "  \"cand_holdout_loglik\": " << rep.cand_holdout_loglik << ",\n"
-            << "  \"elapsed_ms\": " << rep.elapsed_ms << "\n"
-            << "}\n";
-    const fs::path rec_tmp = dir / (std::string(kReceiptFile) + ".tmp");
-    if (writeAndFsyncFile(rec_tmp, receipt.str())) {
-        fs::rename(rec_tmp, dir / kReceiptFile, ec);
-    }
-    fsyncDirectory(dir);
+    writeReceipt("promoted");
 
     std::ostringstream msg;
     msg << "promoted: vocab=" << rep.learned_vocab_words
         << ", cal(d0=" << rep.calibrated_touches_d0 << ",d1=" << rep.calibrated_touches_d1 << ")"
-        << ", head=" << (rep.personal_head_enabled ? "on" : "off")
+        << ", head=" << (rep.personal_head_enabled ? "on" : "kept")
         << ", holdout_fc=" << rep.base_holdout_false_changes << "->" << rep.cand_holdout_false_changes
         << ", holdout_rec=" << rep.base_holdout_recoveries << "->" << rep.cand_holdout_recoveries;
     rep.summary = msg.str();

@@ -204,4 +204,38 @@ class LocalPersonalizationPrivacyTest {
             )
         )
     }
+
+    @Test
+    fun `formatStatusLine exposes holdout metrics on promoted and kept-baseline runs`() {
+        val promotedKeptHead = md.th0rgal.monolithkeyboard.engine.OfflinePersonalizationResult(
+            status = "promoted",
+            abortReason = "none",
+            summary = "promoted",
+            trainEvents = 1200,
+            holdoutEvents = 60,
+            learnedVocabWords = 28,
+            calibratedTouchesD0 = 4200,
+            calibratedTouchesD1 = 20,
+            personalHeadEnabled = false,
+            baseHoldoutFalseChanges = 2,
+            candHoldoutFalseChanges = 2,
+            baseHoldoutRecoveries = 18,
+            candHoldoutRecoveries = 18,
+            recoveredInterruptedWrite = false
+        )
+        assertEquals(
+            "Dec 20 05:25 · Promoted (vocab=28, cal=4200/20, head=kept, FC 2→2, rec 18→18)",
+            LocalPersonalizationScheduler.formatStatusLine("Dec 20 05:25", promotedKeptHead)
+        )
+
+        val rejected = promotedKeptHead.copy(
+            status = "rejected_by_holdout",
+            candHoldoutFalseChanges = 3,
+            candHoldoutRecoveries = 17
+        )
+        assertEquals(
+            "Dec 20 05:25 · Holdout kept baseline (FC 2→3, rec 18→17)",
+            LocalPersonalizationScheduler.formatStatusLine("Dec 20 05:25", rejected)
+        )
+    }
 }
