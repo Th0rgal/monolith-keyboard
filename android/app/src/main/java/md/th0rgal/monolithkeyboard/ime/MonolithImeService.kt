@@ -1567,6 +1567,10 @@ class MonolithImeService : InputMethodService(), QwertyKeyboardView.Listener {
         switchToNextInputMethod(false)
     }
 
+    override fun onDismissKeyboard() {
+        requestHideSelf(0)
+    }
+
     private fun updateLiveSuggestions(window: CursorWindow?) {
         val raw = composing.toString()
         composingTarget = window?.target(raw)
