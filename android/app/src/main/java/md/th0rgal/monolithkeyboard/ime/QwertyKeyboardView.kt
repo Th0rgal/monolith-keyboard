@@ -46,6 +46,7 @@ class QwertyKeyboardView(
         fun onEditAction(action: EditAction)
         fun onSmartPasteTap()
         fun onNextIme()
+        fun onDismissKeyboard()
     }
 
     enum class Layer { LETTERS, SYMBOLS_1, SYMBOLS_2, EMOJI }
@@ -195,6 +196,12 @@ class QwertyKeyboardView(
     private var backspaceLastStepX = 0f
     private var backspaceSwipedWord = false
     private var backspaceRepeating = false
+
+    // Top suggestion-bar tap vs deliberate swipe-down-to-dismiss state
+    private var barPointerId = -1
+    private var barStartX = 0f
+    private var barStartY = 0f
+    private var barSwipedDismiss = false
 
     private val handler = Handler(Looper.getMainLooper())
     private var pendingLongPress: Runnable? = null
@@ -1156,45 +1163,12 @@ class QwertyKeyboardView(
                     return true
                 }
 
-                // Top bar tap (Selection actions / Undo / Smart Paste / Suggestions)
+                // Top bar gesture: tap selects suggestion/edit action; deliberate swipe-down dismisses keyboard
                 if (showSuggestionBar && y < activeBarHeightPx() && action == MotionEvent.ACTION_DOWN) {
-                    if (hasActiveSelection && editActionRects.size == 4) {
-                        val actions = arrayOf(
-                            EditAction.CUT,
-                            EditAction.COPY,
-                            EditAction.PASTE,
-                            EditAction.SELECT_ALL
-                        )
-                        for (i in editActionRects.indices) {
-                            if (editActionRects[i].contains(x, y)) {
-                                haptics.trigger(HapticFeedback.Kind.LETTER)
-                                listener.onEditAction(actions[i])
-                                return true
-                            }
-                        }
-                        return true
-                    }
-                    if (undoEditLabel != null) {
-                        if (smartPasteRect.contains(x, y)) {
-                            haptics.trigger(HapticFeedback.Kind.LETTER)
-                            listener.onEditAction(EditAction.UNDO_EDIT)
-                        }
-                        return true
-                    }
-                    if (smartPasteLabel != null) {
-                        if (smartPasteRect.contains(x, y)) {
-                            haptics.trigger(HapticFeedback.Kind.LETTER)
-                            listener.onSmartPasteTap()
-                        }
-                        return true
-                    }
-                    for (i in suggestionRects.indices) {
-                        if (suggestionRects[i].contains(x, y) && i < suggestions.size) {
-                            haptics.trigger(HapticFeedback.Kind.LETTER)
-                            listener.onSuggestionTap(i, suggestions[i])
-                            return true
-                        }
-                    }
+                    barPointerId = pid
+                    barStartX = x
+                    barStartY = y
+                    barSwipedDismiss = false
                     return true
                 }
 
@@ -1299,6 +1273,22 @@ class QwertyKeyboardView(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                // 0. Top-bar deliberate downward swipe -> dismiss keyboard
+                if (barPointerId != -1) {
+                    val pi = event.findPointerIndex(barPointerId)
+                    if (pi >= 0 && !barSwipedDismiss) {
+                        val dx = event.getX(pi) - barStartX
+                        val dy = event.getY(pi) - barStartY
+                        if (isTopBarDismissSwipe(dx, dy, dp(32f))) {
+                            barSwipedDismiss = true
+                            barPointerId = -1
+                            haptics.trigger(HapticFeedback.Kind.SPACE_OR_ENTER)
+                            listener.onDismissKeyboard()
+                        }
+                    }
+                    return true
+                }
+
                 // 1. 2D Trackpad cursor & selection glide (horizontal = chars, vertical = lines)
                 if (trackpadActive && trackpadPointerId != -1) {
                     val pi = event.findPointerIndex(trackpadPointerId)
@@ -1379,6 +1369,16 @@ class QwertyKeyboardView(
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (pid == barPointerId) {
+                    barPointerId = -1
+                    val wasSwiped = barSwipedDismiss
+                    barSwipedDismiss = false
+                    if (!wasSwiped && y <= activeBarHeightPx() + dp(24f)) {
+                        handleTopBarTap(barStartX, barStartY)
+                    }
+                    return true
+                }
+
                 cancelPendingLongPress()
                 dismissKeyPreview(pid)
 
@@ -1434,12 +1434,54 @@ class QwertyKeyboardView(
                 trackpadSelecting = false
                 trackpadPointerId = -1
                 backspacePointerId = -1
+                barPointerId = -1
+                barSwipedDismiss = false
                 activePointers.clear()
                 invalidate()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun handleTopBarTap(x: Float, y: Float) {
+        if (hasActiveSelection && editActionRects.size == 4) {
+            val actions = arrayOf(
+                EditAction.CUT,
+                EditAction.COPY,
+                EditAction.PASTE,
+                EditAction.SELECT_ALL
+            )
+            for (i in editActionRects.indices) {
+                if (editActionRects[i].contains(x, y)) {
+                    haptics.trigger(HapticFeedback.Kind.LETTER)
+                    listener.onEditAction(actions[i])
+                    return
+                }
+            }
+            return
+        }
+        if (undoEditLabel != null) {
+            if (smartPasteRect.contains(x, y)) {
+                haptics.trigger(HapticFeedback.Kind.LETTER)
+                listener.onEditAction(EditAction.UNDO_EDIT)
+            }
+            return
+        }
+        if (smartPasteLabel != null) {
+            if (smartPasteRect.contains(x, y)) {
+                haptics.trigger(HapticFeedback.Kind.LETTER)
+                listener.onSmartPasteTap()
+            }
+            return
+        }
+        for (i in suggestionRects.indices) {
+            if (suggestionRects[i].contains(x, y) && i < suggestions.size) {
+                haptics.trigger(HapticFeedback.Kind.LETTER)
+                listener.onSuggestionTap(i, suggestions[i])
+                return
+            }
+        }
     }
 
     private fun cancelPendingLongPress() {
@@ -1486,6 +1528,9 @@ class QwertyKeyboardView(
     }
 
     companion object {
+        internal fun isTopBarDismissSwipe(dx: Float, dy: Float, minDownPx: Float): Boolean =
+            dy >= minDownPx && dy > abs(dx) * 1.4f
+
         private val DOMAIN_TLDS: List<String> = listOf(".com", ".fr", ".md", ".io", ".dev", ".org", ".net")
 
         // Long-press accents: French daily frequency first (pre-selected), plus Portuguese,

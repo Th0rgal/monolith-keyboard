@@ -75,7 +75,7 @@ data class DisplayProfile(
                     keyGapDp = 5.0f,
                     horizontalPaddingDp = 4.0f,
                     topPaddingDp = 6f,
-                    bottomPaddingDp = 14f,
+                    bottomPaddingDp = 26f,
                     cornerRadiusDp = 8.0f,
                     keyTextSizeSp = 22.0f,
                     funcTextSizeSp = 15.0f,
